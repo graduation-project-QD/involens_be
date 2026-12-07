@@ -1,0 +1,199 @@
+Project involens {
+  database_type: 'PostgreSQL'
+  Note: 'Sơ đồ dựa trên entity JPA và script SQL trong workspace. Các đường nối logical_ thể hiện quan hệ trong ứng dụng. Các khóa ngoại được xác nhận trong script SQL nằm ở cuối file.'
+}
+
+Table users {
+  id bigint [pk, increment]
+  email varchar(255) [not null, unique]
+  password_hash varchar(255) [not null]
+  full_name varchar(255) [not null]
+  role varchar(255) [not null, note: 'EMPLOYEE, MANAGER']
+  status varchar(255) [not null, note: 'ACTIVE, INACTIVE']
+  token_version bigint [not null, default: 0]
+  created_at timestamp [not null]
+  updated_at timestamp [not null]
+}
+
+Table vendors {
+  id bigint [pk, increment]
+  name varchar(255) [not null]
+  tax_code varchar(255)
+  status varchar(255) [not null]
+}
+
+Table documents {
+  id uuid [pk]
+  original_filename varchar(255) [not null]
+  mime_type varchar(255) [not null]
+  file_size bigint [not null]
+  object_key varchar(255) [note: 'Object key của tệp gốc']
+  thumbnail_object_key varchar(255) [note: 'Object key của ảnh thu nhỏ']
+  checksum_sha256 varchar(255)
+  status varchar(255) [not null, note: 'ACTIVE, INACTIVE']
+  upload_status varchar(255) [not null, note: 'UPLOADING, UPLOADED, FAILED']
+  current_state varchar(255) [not null, note: 'UPLOADED, PENDING_FAILURE, PROCESSING, EXTRACT_SUCCESS, REVIEW_REQUIRED, EXTRACT_FAILED, UPLOADED_FAILED']
+  uploaded_by bigint [not null]
+  error_code varchar(255)
+  error_message text
+  uploaded_at timestamptz [not null]
+}
+
+Table extraction_results {
+  id uuid [pk]
+  document_id uuid [not null, unique]
+  ai_status varchar(255) [not null, note: 'REVIEW_REQUIRED, PROCESSING, SUCCESS, FAILED']
+  retry_count integer [not null, note: 'Giá trị khởi tạo phía ứng dụng là 0']
+  human_review_required boolean [not null, note: 'Giá trị khởi tạo phía ứng dụng là false']
+  overall_confidence numeric(5,4)
+  raw_json jsonb
+  error_code varchar(255)
+  error_message text
+  processing_started_at timestamp
+  processing_finished_at timestamp
+}
+
+Table review_tasks {
+  id uuid [pk]
+  extraction_result_id uuid [not null]
+  reason text [not null]
+  priority integer [not null]
+  status varchar(255) [not null, note: 'PENDING, COMPLETED, CANCELLED']
+  assigned_to uuid
+  review_note text
+  created_at timestamp [not null]
+  started_at timestamp
+  completed_at timestamp
+}
+
+Table invoices {
+  id uuid [pk]
+  version bigint [not null, note: 'Phiên bản dùng cho khóa lạc quan của JPA']
+  document_id uuid [not null, unique]
+  extraction_result_id uuid [not null, unique]
+  vendor_id bigint
+  seller_name varchar(255)
+  seller_address text
+  invoice_number varchar(255)
+  tax_code varchar(255)
+  invoice_date date
+  total_amount numeric(18,2)
+  currency varchar(255) [not null]
+  approved_by bigint
+  approved_at timestamp
+}
+
+Table invoice_item {
+  id uuid [pk]
+  invoice_id uuid [not null]
+  item_name varchar(255)
+  quantity real
+  unit_price numeric(18,2)
+  line_total numeric(18,2)
+}
+
+Table audit_logs {
+  id bigint [pk, increment]
+  actor_id uuid
+  action varchar(255) [not null]
+  resource_type varchar(255) [not null]
+  resource_id uuid [not null]
+  before_data jsonb
+  after_data jsonb
+}
+
+Table export_jobs {
+  id uuid [pk]
+  requested_by uuid [not null]
+  format varchar(255) [not null, note: 'XLSX, CSV']
+  filters jsonb
+  status varchar(255) [not null, note: 'PROCESSING, COMPLETED, FAILED']
+  object_key varchar(255)
+  row_count integer
+  error_message text
+  created_at timestamp [not null]
+}
+
+Table notifications {
+  id uuid [pk]
+  recipient_id bigint [not null]
+  type varchar(255) [not null, note: 'SUCCESS, REVIEW_REQUIRED, FAILURE']
+  item_count bigint [not null, default: 0]
+  read_at timestamptz
+  visible boolean [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+
+  checks {
+    `item_count >= 0`
+  }
+
+  Note: '''
+    Chỉ mục có điều kiện trong add_notifications.sql
+    uk_notification_unread_group UNIQUE (recipient_id, type) WHERE read_at IS NULL AND visible = true
+    ix_notification_owner_history (recipient_id, updated_at DESC, id DESC) WHERE visible = true
+  '''
+}
+
+Table notification_items {
+  id uuid [pk]
+  notification_id uuid [not null]
+  source_id uuid [not null]
+  document_id uuid
+  filename varchar(255)
+  error_code varchar(255)
+  error_message text
+  active boolean [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (notification_id, source_id) [unique, name: 'uk_notification_item_source']
+    (notification_id, created_at [desc], id [desc]) [name: 'ix_notification_item_listing']
+  }
+
+  Note: 'Chỉ mục có điều kiện trong add_notifications.sql: ix_notification_item_document (document_id) WHERE active = true'
+}
+
+Table refresh_tokens {
+  id uuid [pk]
+  token_hash varchar(64) [not null, unique]
+  user_id bigint [not null]
+  token_version bigint [not null]
+  expires_at timestamptz [not null]
+  revoked boolean [not null]
+}
+
+Table registration_otps {
+  email varchar(255) [pk]
+  otp_hash varchar(255) [not null]
+  sent_at timestamptz [not null]
+  expires_at timestamptz [not null]
+  failed_attempts integer [not null]
+}
+
+Table password_recovery_otps {
+  user_id bigint [pk]
+  otp_hash varchar(255) [not null]
+  sent_at timestamptz [not null]
+  expires_at timestamptz [not null]
+  failed_attempts integer [not null]
+  token_version bigint [not null]
+  consumed boolean [not null]
+}
+
+// Quan hệ nghiệp vụ để hiển thị sơ đồ. Dùng script SQL trong repo khi cần triển khai schema.
+Ref logical_document_uploader: documents.uploaded_by > users.id
+Ref logical_document_extraction: documents.id - extraction_results.document_id
+Ref logical_extraction_review: review_tasks.extraction_result_id > extraction_results.id
+Ref logical_document_invoice: documents.id - invoices.document_id
+Ref logical_extraction_invoice: extraction_results.id - invoices.extraction_result_id
+Ref logical_invoice_vendor: invoices.vendor_id > vendors.id
+Ref logical_invoice_approver: invoices.approved_by > users.id
+Ref logical_invoice_item: invoice_item.invoice_id > invoices.id
+Ref logical_refresh_token_owner: refresh_tokens.user_id > users.id
+Ref logical_password_recovery_owner: users.id - password_recovery_otps.user_id
+
+// Khóa ngoại khai báo trong add_notifications.sql.
+Ref: notifications.recipient_id > users.id
+Ref: notification_items.notification_id > notifications.id
+Ref: notification_items.document_id > documents.id

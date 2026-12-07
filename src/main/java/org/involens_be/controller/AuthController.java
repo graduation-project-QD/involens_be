@@ -39,6 +39,39 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
 
     private final AuthService authService;
+    private final org.involens_be.service.PasswordRecoveryService passwordRecoveryService;
+
+    /** Requests or resends an emailed OTP without requiring an authenticated session. */
+    @Operation(summary = "Request password recovery OTP", description = "Public. OTP expires in 5 minutes; resend after 60 seconds.")
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Request processed; email delivery is not guaranteed"),
+            @ApiResponse(responseCode = "400", description = "Invalid email or inactive account"),
+            @ApiResponse(responseCode = "429", description = "Resend requested before 60 seconds")})
+    @PostMapping("/forgot-password")
+    public BaseResponse<Void> forgotPassword(
+            @Valid @RequestBody org.involens_be.dto.request.ForgotPasswordRequest request) {
+        passwordRecoveryService.requestOtp(request.getEmail());
+        return BaseResponse.ok(null, "If the email is registered, you will receive password recovery instructions");
+    }
+
+    /** Replaces a forgotten password using the emailed OTP and revokes every previous login session. */
+    @Operation(summary = "Recover password with OTP", description = "Public. Requires email, 6-digit OTP, newPassword and confirmPassword. At most 5 incorrect OTP attempts.")
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Password replaced; OTP consumed and all sessions revoked"),
+            @ApiResponse(responseCode = "400", description = "Invalid email, OTP or replacement password")})
+    @PostMapping("/reset-password")
+    public BaseResponse<Void> recoverPassword(
+            @Valid @RequestBody org.involens_be.dto.request.RecoverPasswordRequest request) {
+        passwordRecoveryService.recoverPassword(request);
+        return BaseResponse.success(null);
+    }
+
+    /** Sends or resends a verification code to the proposed registration email. */
+    @Operation(summary = "Request registration OTP", description = "Requires email and password for both initial requests and resends. Validates the password before sending the OTP.")
+    @PostMapping("/register/otp")
+    public BaseResponse<Void> requestRegistrationOtp(
+            @Valid @RequestBody org.involens_be.dto.request.RegistrationOtpRequest request) {
+        authService.requestRegistrationOtp(request.email());
+        return BaseResponse.ok(null, "Registration OTP sent");
+    }
 
     /** Registers a public caller as an active employee and returns the first access/refresh token pair. */
     @Operation(summary = "Register and log in", description = "Public registration. Creates an ACTIVE EMPLOYEE account and returns the login response.")

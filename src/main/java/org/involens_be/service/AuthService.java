@@ -42,8 +42,15 @@ public class AuthService {
     private final UserMapper userMapper;
     private final RefreshTokenService refreshTokenService;
 
+    private final RegistrationOtpService registrationOtpService;
+
+    /** Sends an email verification code for public registration. */
+    public void requestRegistrationOtp(String email) {
+        registrationOtpService.requestOtp(email);
+    }
+
     /** Creates an active employee and their first login session atomically from validated public registration details. */
-    @Transactional
+    @Transactional(noRollbackFor = org.involens_be.exception.PasswordRecoveryException.class)
     public LoginResponse register(org.involens_be.dto.request.RegisterRequest request) {
         String email = request.getEmail().trim();
         log.info("Starting public account registration. email={}", email);
@@ -51,6 +58,7 @@ public class AuthService {
             log.warn("Registration rejected because email already exists. email={}", email);
             throw new EmailAlreadyExistsException();
         }
+        registrationOtpService.consume(email, request.getOtp());
         try {
             UserEntity user = UserEntity.builder()
                     .email(email)
@@ -161,7 +169,7 @@ public class AuthService {
     }
 
     /** Persists a different encoded password and a new token version as part of the caller's transaction. */
-    private void replacePassword(UserEntity user, String newPassword) {
+    void replacePassword(UserEntity user, String newPassword) {
         log.debug("Replacing account password. userId={}", user.getId());
         if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
             throw new InvalidAccountOperationException("New password must differ from the current password");

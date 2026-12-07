@@ -30,7 +30,7 @@ class AuthServiceTest {
                 .role(UserRole.MANAGER).status(CommonStatus.ACTIVE).createdAt(createdAt).build();
         when(users.findByEmailIgnoreCase("user@example.com")).thenReturn(java.util.Optional.of(user));
         var profileService = new AuthService(users, passwordEncoder,
-                org.mapstruct.factory.Mappers.getMapper(UserMapper.class), refreshTokenService);
+                org.mapstruct.factory.Mappers.getMapper(UserMapper.class), refreshTokenService, mock(RegistrationOtpService.class));
         var response = profileService.getCurrentUser(
                 new org.springframework.security.authentication.UsernamePasswordAuthenticationToken("user@example.com", null));
         assertEquals(12L, response.getId());
@@ -43,7 +43,7 @@ class AuthServiceTest {
     /** Public registration fixes employee privileges, hashes the password and issues the initial login response. */
     @Test void registersActiveEmployeeAndIssuesTokens() {
         org.slf4j.LoggerFactory.getLogger(getClass()).info("Testing public registration and automatic login");
-        var request = new org.involens_be.dto.request.RegisterRequest("new@example.com", "Example@123", " New User ", "Example@123");
+        var request = new org.involens_be.dto.request.RegisterRequest("new@example.com", "Example@123", " New User ", "Example@123", "123456");
         when(passwordEncoder.encode("Example@123")).thenReturn("encoded-password");
         when(users.saveAndFlush(any())).thenAnswer(invocation -> {
             UserEntity user = invocation.getArgument(0);
@@ -64,11 +64,29 @@ class AuthServiceTest {
         assertEquals("encoded-password", saved.getValue().getPasswordHash());
     }
 
+    /** An incorrect verification code counts as an attempt and prevents account and session creation. */
+    @Test void incorrectRegistrationOtpPreventsAccountCreation() {
+        var challenges = mock(org.involens_be.repository.RegistrationOtpRepository.class);
+        var challenge = new org.involens_be.entity.RegistrationOtpEntity();
+        challenge.setOtpHash("stored-hash");
+        challenge.setExpiresAt(java.time.Instant.now().plusSeconds(300));
+        when(challenges.findById("user@example.com")).thenReturn(java.util.Optional.of(challenge));
+        var verification = new RegistrationOtpService(users, challenges, passwordEncoder, mock(EmailService.class));
+        var auth = new AuthService(users, passwordEncoder, userMapper, refreshTokenService, verification);
+        var request = new org.involens_be.dto.request.RegisterRequest(
+                "User@example.com", "Example@123", "User", "Example@123", "012345");
+
+        assertThrows(org.involens_be.exception.PasswordRecoveryException.class, () -> auth.register(request));
+        assertEquals(1, challenge.getFailedAttempts());
+        verify(users, never()).saveAndFlush(any());
+        verifyNoInteractions(refreshTokenService);
+    }
+
     /** Duplicate email registration never persists an account or creates a login session. */
     @Test void registrationRejectsExistingEmail() {
         org.slf4j.LoggerFactory.getLogger(getClass()).info("Testing duplicate registration email");
         when(users.existsByEmailIgnoreCase("Existing@example.com")).thenReturn(true);
-        var request = new org.involens_be.dto.request.RegisterRequest("Existing@example.com", "Example@123", "User", "Example@123");
+        var request = new org.involens_be.dto.request.RegisterRequest("Existing@example.com", "Example@123", "User", "Example@123", "123456");
         assertThrows(EmailAlreadyExistsException.class, () -> service.register(request));
         verify(users, never()).saveAndFlush(any());
         verifyNoInteractions(passwordEncoder, refreshTokenService);
@@ -88,7 +106,7 @@ class AuthServiceTest {
         when(passwordEncoder.encode(anyString())).thenReturn("encoded");
         when(users.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(refreshTokenService.issue(any())).thenThrow(new IllegalStateException("Token signing unavailable"));
-        var request = new org.involens_be.dto.request.RegisterRequest("new@example.com", "Example@123", "User", "Example@123");
+        var request = new org.involens_be.dto.request.RegisterRequest("new@example.com", "Example@123", "User", "Example@123", "123456");
         assertThrows(IllegalStateException.class, () -> transactionalService.register(request));
         verify(transactionManager).rollback(status);
         verify(transactionManager, never()).commit(any());
@@ -99,7 +117,7 @@ class AuthServiceTest {
         org.slf4j.LoggerFactory.getLogger(getClass()).info("Testing registration persistence failure");
         when(passwordEncoder.encode(anyString())).thenReturn("encoded");
         when(users.saveAndFlush(any())).thenThrow(new IllegalStateException("Database unavailable"));
-        var request = new org.involens_be.dto.request.RegisterRequest("new@example.com", "Example@123", "User", "Example@123");
+        var request = new org.involens_be.dto.request.RegisterRequest("new@example.com", "Example@123", "User", "Example@123", "123456");
         assertThrows(IllegalStateException.class, () -> service.register(request));
         verifyNoInteractions(refreshTokenService);
     }
@@ -427,7 +445,7 @@ class AuthServiceTest {
     /** Configures an isolated authentication service for account-creation business tests. */
     @BeforeEach
     void setUp() {
-        service = new AuthService(users, passwordEncoder, userMapper, refreshTokenService);
+        service = new AuthService(users, passwordEncoder, userMapper, refreshTokenService, mock(RegistrationOtpService.class));
     }
 
     /** Creates an active account with the selected role and a BCrypt-ready encoded password. */

@@ -33,6 +33,11 @@
         <mapstruct.version>1.6.3</mapstruct.version>
     </properties>
     <dependencies>
+        <!-- Password recovery email delivery through Brevo SMTP -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-mail</artifactId>
+        </dependency>
         <!-- First-page PDF thumbnails -->
         <dependency>
             <groupId>org.apache.pdfbox</groupId>

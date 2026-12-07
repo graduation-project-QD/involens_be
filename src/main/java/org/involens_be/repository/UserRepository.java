@@ -10,6 +10,11 @@ import java.util.Optional;
 
 public interface UserRepository extends JpaRepository<UserEntity, Long> {
 
+    /** Serializes recovery requests and password changes for the account identified by email. */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select u from UserEntity u where lower(u.email) = lower(:email)")
+    Optional<UserEntity> findByEmailForUpdate(@org.springframework.data.repository.query.Param("email") String email);
+
     /** Finds a management-visible account with the requested lifecycle status. */
     Optional<UserEntity> findByIdAndStatus(Long id, CommonStatus status);
 

@@ -13,6 +13,15 @@ import org.springframework.security.access.AccessDeniedException;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+    /** Returns recovery validation errors or a resend cooldown without exposing OTP values. */
+    @ExceptionHandler(PasswordRecoveryException.class)
+    public ResponseEntity<BaseResponse<Void>> handlePasswordRecovery(PasswordRecoveryException exception) {
+        HttpStatus status = exception.getReason() == PasswordRecoveryException.Reason.RESEND_TOO_SOON
+                ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.BAD_REQUEST;
+        return ResponseEntity.status(status).body(BaseResponse.error(null,
+                "PASSWORD_RECOVERY_" + exception.getReason().name(), exception.getMessage()));
+    }
+
     /** Returns a client error when required supplier-report filters are missing or invalid. */
     @ExceptionHandler(InvalidVendorItemReportException.class)
     public ResponseEntity<BaseResponse<Void>> handleVendorItemReport(InvalidVendorItemReportException exception) {

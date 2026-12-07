@@ -26,6 +26,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class AuthControllerTest {
+    private final org.involens_be.service.PasswordRecoveryService recovery = mock(org.involens_be.service.PasswordRecoveryService.class);
 
     /** Returns creation time instead of role in the current-user JSON while retaining the response envelope. */
     @Test void currentProfileReturnsCreationTimeWithoutRole() throws Exception {
@@ -57,18 +58,29 @@ class AuthControllerTest {
             new org.springframework.context.annotation.AnnotatedBeanDefinitionReader(context).register(
                     RegistrationSecurityTestConfig.class, org.involens_be.config.SecurityConfig.class);
             context.refresh();
-            var securedMvc = MockMvcBuilders.standaloneSetup(new AuthController(service))
+            var securedMvc = MockMvcBuilders.standaloneSetup(new AuthController(service, recovery))
                     .setControllerAdvice(new GlobalExceptionHandler())
                     .addFilters(context.getBean(org.springframework.security.web.FilterChainProxy.class)).build();
             when(service.register(any())).thenReturn(org.involens_be.dto.response.LoginResponse.builder().accessToken("access").build());
             String body = """
-                    {"email":"new@example.com","password":"Example@123","confirmPassword":"Example@123","fullName":"User"}
+                    {"email":"new@example.com","password":"Example@123","confirmPassword":"Example@123","fullName":"User","otp":"123456"}
                     """;
             securedMvc.perform(post("/api/v1/auth/register").contentType("application/json").content(body))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data.accessToken").value("access"));
             securedMvc.perform(post("/api/v1/auth/create-accounts").contentType("application/json").content(body))
                     .andExpect(status().isUnauthorized());
             verify(service, never()).createAccount(any(), any());
+            securedMvc.perform(post("/api/v1/auth/forgot-password").contentType("application/json")
+                            .content("{\"email\":\"user@example.com\"}"))
+                    .andExpect(status().isOk());
+            securedMvc.perform(post("/api/v1/auth/reset-password").contentType("application/json")
+                            .content("""
+                                    {"email":"user@example.com","otp":"012345","newPassword":"NewPass!123","confirmPassword":"NewPass!123"}
+                                    """))
+                    .andExpect(status().isOk());
+            securedMvc.perform(post("/api/v1/auth/accounts/12/reset-password").contentType("application/json")
+                            .content("{\"newPassword\":\"NewPass!123\"}"))
+                    .andExpect(status().isUnauthorized());
         }
     }
 
@@ -85,7 +97,7 @@ class AuthControllerTest {
                 .accessToken("access").refreshToken("refresh").expiresIn(3600).refreshExpiresIn(604800)
                 .user(AuthUserResponse.builder().id(44L).email("new@example.com").fullName("User").role(UserRole.EMPLOYEE).build()).build());
         mvc.perform(post("/api/v1/auth/register").contentType("application/json").content("""
-                {"email":"new@example.com","password":"Example@123","confirmPassword":"Example@123","fullName":"User"}
+                {"email":"new@example.com","password":"Example@123","confirmPassword":"Example@123","fullName":"User","otp":"123456"}
                 """))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value(0))
                 .andExpect(jsonPath("$.data.accessToken").value("access"))
@@ -98,7 +110,7 @@ class AuthControllerTest {
         org.slf4j.LoggerFactory.getLogger(getClass()).info("Testing public registration validation");
         SecurityContextHolder.clearContext();
         String valid = """
-                {"email":"new@example.com","password":"Example@123","confirmPassword":"Example@123","fullName":"User"}
+                {"email":"new@example.com","password":"Example@123","confirmPassword":"Example@123","fullName":"User","otp":"123456"}
                 """;
         for (String body : java.util.List.of("{}", valid.replace("new@example.com", "invalid-email"),
                 valid.replace("\"fullName\":\"User\"", "\"fullName\":\" \""),
@@ -118,7 +130,7 @@ class AuthControllerTest {
         SecurityContextHolder.clearContext();
         when(service.register(any())).thenThrow(new EmailAlreadyExistsException());
         mvc.perform(post("/api/v1/auth/register").contentType("application/json").content("""
-                {"email":"new@example.com","password":"Example@123","confirmPassword":"Example@123","fullName":"User"}
+                {"email":"new@example.com","password":"Example@123","confirmPassword":"Example@123","fullName":"User","otp":"123456"}
                 """))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.status").value(1));
     }
@@ -356,7 +368,7 @@ class AuthControllerTest {
     @BeforeEach
     void setUp() {
         service = mock(AuthService.class);
-        mvc = MockMvcBuilders.standaloneSetup(new AuthController(service))
+        mvc = MockMvcBuilders.standaloneSetup(new AuthController(service, recovery))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .build();
