@@ -20,6 +20,7 @@ import org.involens_be.config.OpenApiConfig;
 import org.involens_be.service.AuthService;
 import org.involens_be.dto.request.AccountListRequest;
 import org.involens_be.dto.request.UpdateAccountRequest;
+import org.involens_be.dto.request.UpdateProfileRequest;
 import org.involens_be.dto.request.ChangePasswordRequest;
 import org.involens_be.dto.request.ResetPasswordRequest;
 import org.involens_be.dto.response.AccountListItemResponse;
@@ -275,6 +276,14 @@ public class AuthController {
         log.info("Received current-user request. subject={}", authentication.getName());
         CurrentUserResponse response = authService.getCurrentUser(authentication);
         return BaseResponse.success(response);
+    }
+
+    /** Updates the authenticated user's name and returns their updated profile. */
+    @Operation(summary = "Update current user profile", security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH_SCHEME))
+    @PatchMapping("/me")
+    public BaseResponse<CurrentUserResponse> updateProfile(@Valid @RequestBody UpdateProfileRequest request,
+            @Parameter(hidden = true) Authentication authentication) {
+        return BaseResponse.success(authService.updateProfile(authentication, request));
     }
 
     /**

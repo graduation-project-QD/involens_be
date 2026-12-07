@@ -313,4 +313,16 @@ public class AuthService {
         log.info("Current authenticated user loaded successfully. userId={}", user.getId());
         return userMapper.toCurrentUserResponse(user);
     }
+
+    /** Updates the authenticated user's name and returns their current profile. */
+    @Transactional
+    public CurrentUserResponse updateProfile(Authentication authentication, org.involens_be.dto.request.UpdateProfileRequest request) {
+        UserEntity user = userRepository.findByEmailIgnoreCase(authentication.getName())
+                .orElseThrow(InvalidCredentialsException::new);
+        if (user.getStatus() == CommonStatus.INACTIVE) {
+            throw new InvalidCredentialsException("Account not found");
+        }
+        user.setFullName(request.getFullName().trim());
+        return userMapper.toCurrentUserResponse(userRepository.save(user));
+    }
 }
