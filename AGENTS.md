@@ -1,116 +1,66 @@
-AGENTS.md
+# AGENTS.md
 
-Purpose
+## 1. Core Principles
 
-This file defines the mandatory working rules for Codex when analyzing, predicting, and implementing changes in this repository.
+- Never infer or invent business rules, technical requirements, validation logic, API specifications, database behaviors, or error-handling mechanisms.
+- Ask the user for clarification regarding any ambiguities, missing requirements, or conflicting instructions before beginning implementation.
+- Review existing, relevant source code before proposing any changes.
+- Adhere to the architecture, conventions, and implementation patterns already established within the repository.
 
-Mandatory Clarification Before Coding
-Before writing or modifying any code:
+## 2. Mandatory Implementation Process
 
-Review the request and identify every unclear, missing, conflicting, or uncertain requirement.
+For every implementation request, follow these steps:
 
-Ask the user about all unclear points.
+1. **Analysis:** Identify the problem, expected behavior, relevant components, affected modules, constraints, and any unresolved requirements.
+2. **Define Use Cases:** Determine the "happy path" (successful flow), alternative flows, validation rules, failure scenarios, and integration behaviors (if applicable).
+3. **Proposal:** Present the solution, implementation plan, affected files, new files to be created, design decisions, risks, and dependencies.
+4. **Obtain Approval:** Secure explicit approval for the proposed plan before writing or modifying any source code. Clarifying responses or silence do not constitute approval.
+5. **Implementation:** Proceed only within the scope of the approved plan.
+6. **Verification:** Review the changes, execute relevant tests, and perform necessary checks. Report the results, including any limitations encountered during the verification process.
 
-Do not make assumptions.
+Do not proceed with implementation if requirements remain unclear or if approval has not been granted.
 
-Do not invent missing business rules, technical requirements, field values, validation rules, API behavior, database behavior, or error-handling behavior.
+## 3. Architectural and Implementation Principles
 
-Do not start implementation until the user has answered the required questions.
+- Prioritize an architecture that is simple, maintainable, and aligned with the actual requirements and scale of the system.
+- Adhere to the KISS (Keep It Simple, Stupid) and YAGNI (You Ain't Gonna Need It) principles. Avoid overengineering, premature optimization, or the creation of unnecessary layers of abstraction.
+- Do not introduce technologies, design patterns, frameworks, or complex dependencies unless there is a valid justification and explicit approval.
+- Implement the smallest possible changes that still fully satisfy the approved requirements.
+- Do not arbitrarily modify existing source code or perform unrelated refactoring.
+- Maintain existing behavior and backward compatibility, unless such changes have been explicitly approved.
+- Reuse existing components and implementation patterns whenever appropriate.
+- Prioritize readability, maintainability, correctness, and operational simplicity.
 
-When information is insufficient to complete the task, stop and ask for clarification.
+## 4. Scope and File Management
 
-Analysis and Approval Workflow
-Codex must follow this workflow for every implementation request.
+- Modify only those files that fall within the approved scope.
+- Create new files only when explicitly required or as part of an approved plan.
+- Do not rename, move, or delete files without explicit approval.
+- Do not perform refactoring, add features, introduce dependencies or configurations, or alter the architecture in ways unrelated to the current requirements. If new requirements arise, uncertainties emerge, or the scope changes, pause, explain the impact, and obtain approval before proceeding.
 
-Step 1: Analyze the problem
+## 5. Code Quality
 
-Before coding, provide an analysis that includes:
-The problem to be solved.
-The expected behavior.
-The relevant actors or components.
-Known constraints.
-Missing or uncertain information.
+- Use clear, meaningful names and ensure functions are focused on a single responsibility. Prioritize simple, readable solutions; avoid redundant logic, unnecessary abstractions, and excessive nesting.
+- Separate business logic from transport, storage, and infrastructure layers, in accordance with the existing architecture.
+- Adhere to established naming conventions, package structures, coding styles, and error-handling practices.
+- Handle errors explicitly, in line with approved requirements.
+- Do not hardcode unapproved business values; ensure no dead code, unused imports, or unused variables remain.
 
-Step 2: Identify use cases
+## 6. Documentation and Logging
 
-Describe the applicable use cases
+### Comments
 
-Do not invent use cases that are not supported by the user's request. Ask the user when a use case is unclear.
+- Every new or modified function or method must include a concise comment describing its responsibility, expected outcome, and any significant side effects.
+- Explain key inputs where necessary. Focus on the purpose and business intent rather than merely restating the implementation details.
 
-Step 3: Propose an implementation approach
+### Logging
 
-Before making changes, present:
-The proposed solution.
-The implementation flow.
-The files expected to be modified.
-Important design decisions.
-Potential risks or dependencies.
+- Every new or modified function or method must include meaningful execution logs.
+- Log the start of execution, key decisions, successful completion, validation errors, and any failed operations. Follow the existing logging framework, using appropriate log levels and contextual identifiers.
+- Avoid redundant or excessive logging, and ensure that no secrets or sensitive data are exposed.
 
-Step 4: Wait for explicit approval
+## 7. Verification and Handover
 
-Do not write, modify, delete, or generate code until the user explicitly accepts the proposed approach.
-Silence, partial answers, or answers to clarification questions do not automatically count as approval.
-
-Step 5: Implement only the approved scope
-
-After approval:
-Implement only the accepted solution.
-
-Do not expand the scope.
-
-Do not add unrelated improvements.
-
-Do not refactor unrelated code.
-
-Do not introduce new architecture, libraries, dependencies, configuration, or behavior without approval.
-
-If a new uncertainty appears during implementation, stop and ask the user before continuing.
-
-File Creation Rules
-Do not create any file that was not explicitly requested or included in the approved implementation plan.
-
-Before creating an additional file, ask the user for approval.
-
-Do not rename, move, or delete existing files without explicit approval.
-
-No Arbitrary Implementation
-Do not add behavior merely because it is common, recommended, or convenient.
-
-When any of these are needed but not defined, ask the user first.
-
-Clean Code Requirements
-All implemented code must follow clean-code principles.
-
-Mandatory requirements:
-
-Use clear and meaningful names.
-
-Keep functions focused on one responsibility.
-
-Avoid duplicated logic.
-
-Avoid unnecessary complexity.
-
-Avoid deeply nested conditions when a clearer structure is possible.
-
-Keep business logic separate from transport, persistence, and infrastructure concerns where the existing architecture supports that separation.
-
-Follow the repository's existing conventions and architecture.
-
-Do not introduce a new coding style that conflicts with the current project.
-
-Handle errors explicitly according to approved requirements.
-
-Do not leave unused code, imports, variables, or commented-out code.
-
-Do not hardcode business values ​​unless the user explicitly approves them.
-
-Function Comment Requirements
-Every function or method must have a comment that explains its business responsibility.
-
-The comment must describe:
-
-What business operations the function performs.
-
-The meaning of important inputs, when necessary.
-
+- Verify that the implementation meets the approved requirements, without any extraneous changes.
+- Run tests, builds, syntax checks, and other relevant validations using the project’s existing tooling.
+- Provide a summary of the changes, affected files, verification results, and any remaining risks or limitations. Never claim that tests which have not been performed, or which have failed, have passed.
