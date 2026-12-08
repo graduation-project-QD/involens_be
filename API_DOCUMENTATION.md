@@ -1242,15 +1242,15 @@ Response uses the existing BaseResponse envelope (`status: 0`, `data`):
 | `annual` | Full-year `total_amount`, `invoice_count`, `average_invoice_amount` |
 | `selected_period` | Same summary for the selected month or whole year |
 | `previous_period_amount` | Previous month or previous year's total |
-| `change_percentage` | `(selected - previous) / previous * 100`; null when previous total is zero |
+| `change_amount` | `selected - previous`; null when previous total is zero |
 | `monthly_spending` | Always twelve entries with `month`, `total_amount`, `invoice_count` |
 | `top_vendors` | Up to five suppliers, followed by Other when applicable |
 | `pending_invoice_count` | REVIEW_REQUIRED invoice count within the selected period |
 
 Supplier entries contain `vendor_id`, `vendor_name`, `total_amount`, and `other`. Suppliers are grouped by vendor ID and ranked by amount descending, then ID ascending for ties. Other (`vendor_id: null`, `vendor_name: "Kh?c"`, `other: true`) combines suppliers outside the top five and invoices without a vendor ID. Names come from the vendor record. The supplier amounts, including Other, sum to the selected total.
 
-January compares to December of the preceding year. Annual selection compares to the preceding calendar year. Averages use two decimal places; percentage change uses one, rounded HALF_UP. Empty periods return zero totals/counts/averages, an empty supplier list, and twelve zero-valued month buckets. Invalid or missing required filters return HTTP 400 with the existing VALIDATION_ERROR envelope. Authentication follows existing JWT security.
+January compares to December of the preceding year. Annual selection compares to the preceding calendar year. Averages use two decimal places, rounded HALF_UP. Empty periods return zero totals/counts/averages, an empty supplier list, and twelve zero-valued month buckets. Invalid or missing required filters return HTTP 400 with the existing VALIDATION_ERROR envelope. Authentication follows existing JWT security.
 
-Frontend: omit `month` when deselecting a chart column; the annual summary and twelve-month chart remain based on `year` when a month is selected. Positive/negative `change_percentage` determines the comparison direction.
+Frontend: omit `month` when deselecting a chart column; the annual summary and twelve-month chart remain based on `year` when a month is selected. Positive/negative `change_amount` determines the comparison direction.
 
 This endpoint does not change the visibility rules of existing invoice/report endpoints.

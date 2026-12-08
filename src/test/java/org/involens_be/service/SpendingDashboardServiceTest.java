@@ -36,7 +36,7 @@ class SpendingDashboardServiceTest {
         assertEquals(3, result.annual().invoiceCount());
         assertEquals(new BigDecimal("90"), result.selectedPeriod().totalAmount());
         assertEquals(new BigDecimal("45.00"), result.selectedPeriod().averageInvoiceAmount());
-        assertEquals(new BigDecimal("-10.0"), result.changePercentage());
+        assertEquals(new BigDecimal("-10"), result.changeAmount());
         assertEquals(1, result.pendingInvoiceCount());
         assertEquals(12, result.monthlySpending().size());
         assertEquals(BigDecimal.ZERO, result.monthlySpending().get(2).totalAmount());
@@ -55,7 +55,7 @@ class SpendingDashboardServiceTest {
         rows.add(row("2025-01-01", "50", 1L, DocumentState.EXTRACT_SUCCESS));
         when(repository.findSpendingRows(anyLong(), any(), any())).thenReturn(rows);
         var result = service.report(request(null), 12L);
-        assertEquals(new BigDecimal("30.0"), result.changePercentage());
+        assertEquals(new BigDecimal("15"), result.changeAmount());
         assertEquals(6, result.topVendors().size());
         assertEquals(1L, result.topVendors().getFirst().vendorId());
         assertEquals(new BigDecimal("15"), result.topVendors().getLast().totalAmount());
@@ -70,7 +70,7 @@ class SpendingDashboardServiceTest {
         log.info("Testing empty spending dashboard");
         when(repository.findSpendingRows(anyLong(), any(), any())).thenReturn(List.of());
         var result = service.report(request(null), 12L);
-        assertNull(result.changePercentage());
+        assertNull(result.changeAmount());
         assertEquals(0, result.annual().invoiceCount());
         assertEquals(BigDecimal.ZERO, result.selectedPeriod().averageInvoiceAmount());
         assertEquals(12, result.monthlySpending().size());

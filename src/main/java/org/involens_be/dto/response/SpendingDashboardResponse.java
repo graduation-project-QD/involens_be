@@ -13,7 +13,7 @@ public record SpendingDashboardResponse(
         @Expose Summary annual,
         @Expose @SerializedName("selected_period") @JsonProperty("selected_period") Summary selectedPeriod,
         @Expose @SerializedName("previous_period_amount") @JsonProperty("previous_period_amount") BigDecimal previousPeriodAmount,
-        @Expose @SerializedName("change_percentage") @JsonProperty("change_percentage") BigDecimal changePercentage,
+        @Expose @SerializedName("change_amount") @JsonProperty("change_amount") BigDecimal changeAmount,
         @Expose @SerializedName("monthly_spending") @JsonProperty("monthly_spending") List<MonthlySpending> monthlySpending,
         @Expose @SerializedName("top_vendors") @JsonProperty("top_vendors") List<VendorSpending> topVendors,
         @Expose @SerializedName("pending_invoice_count") @JsonProperty("pending_invoice_count") long pendingInvoiceCount) {
