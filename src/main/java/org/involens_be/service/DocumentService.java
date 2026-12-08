@@ -311,10 +311,9 @@ public class DocumentService {
         for (var item : request.getItems()) {
             if (item == null || item.getItemName() == null || item.getItemName().isBlank()
                     || (item.getQuantity() != null && (!Float.isFinite(item.getQuantity()) || item.getQuantity() == 0))
-                    || (item.getUnitPrice() != null && item.getUnitPrice().signum() < 0)
                     || item.getLineTotal() == null) {
                 log.warn("Invoice items replacement rejected. index={}", items.size());
-                throw new InvalidInvoiceUpdateException("Each item requires non-blank item_name and non-null line_total; when provided, quantity must be finite and non-zero, and unit_price must be >= 0");
+                throw new InvalidInvoiceUpdateException("Each item requires non-blank item_name and non-null line_total; when provided, quantity must be finite and non-zero");
             }
             items.add(InvoiceItemEntity.builder().itemName(item.getItemName()).quantity(item.getQuantity())
                     .unitPrice(item.getUnitPrice()).lineTotal(item.getLineTotal()).build());

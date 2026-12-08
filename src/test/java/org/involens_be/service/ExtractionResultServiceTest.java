@@ -406,11 +406,12 @@ class ExtractionResultServiceTest {
         }
     }
 
-    /** Persists unavailable line quantities and prices as null and returns the reviewed replacement values. */
+    /** Persists optional quantities and signed prices and returns the reviewed replacement values. */
     @ParameterizedTest
     @ValueSource(strings = {"", "\"quantity\":null,\"unit_price\":null,",
             "\"quantity\":\"\",\"unit_price\":\"\",", "\"quantity\":null,\"unit_price\":10,",
-            "\"quantity\":1.5,\"unit_price\":null,", "\"quantity\":1.5,\"unit_price\":0,"})
+            "\"quantity\":1.5,\"unit_price\":null,", "\"quantity\":1.5,\"unit_price\":0,",
+            "\"quantity\":1.5,\"unit_price\":-1,", "\"quantity\":null,\"unit_price\":-1,"})
     void replacesItemsWithOptionalQuantityAndUnitPrice(String optionalFields) throws Exception {
         org.slf4j.LoggerFactory.getLogger(getClass()).info("Testing optional reviewed line quantities and unit prices");
         UUID documentId = UUID.randomUUID();
@@ -426,7 +427,8 @@ class ExtractionResultServiceTest {
                 """.formatted(optionalFields), UpdateInvoiceExtractionRequest.class);
         Float expectedQuantity = optionalFields.contains("1.5") ? 1.5f : null;
         BigDecimal expectedPrice = optionalFields.contains("\"unit_price\":10") ? BigDecimal.TEN
-                : optionalFields.contains("\"unit_price\":0") ? BigDecimal.ZERO : null;
+                : optionalFields.contains("\"unit_price\":0") ? BigDecimal.ZERO
+                : optionalFields.contains("\"unit_price\":-1") ? BigDecimal.valueOf(-1) : null;
 
         var response = service.updateExtractionResult(documentId, request, 12L, UserRole.EMPLOYEE);
 
@@ -495,9 +497,7 @@ class ExtractionResultServiceTest {
                 "{\"items\":[{\"item_name\":\"Rice\",\"quantity\":-0.0,\"line_total\":-15}]}",
                 "{\"items\":[{\"item_name\":\"Rice\",\"quantity\":\"NaN\",\"line_total\":0}]}",
                 "{\"items\":[{\"item_name\":\"Rice\",\"quantity\":\"Infinity\",\"line_total\":0}]}",
-                "{\"items\":[{\"item_name\":\"Rice\",\"unit_price\":-1,\"line_total\":0}]}",
-                "{\"items\":[{\"item_name\":\"Rice\",\"quantity\":0,\"unit_price\":10,\"line_total\":0}]}",
-                "{\"items\":[{\"item_name\":\"Rice\",\"quantity\":1.5,\"unit_price\":-1,\"line_total\":0}]}")) {
+                "{\"items\":[{\"item_name\":\"Rice\",\"quantity\":0,\"unit_price\":10,\"line_total\":0}]}")) {
             var request = mapper.readValue(body, UpdateInvoiceExtractionRequest.class);
             assertThrows(InvalidInvoiceUpdateException.class, () ->
                     org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "validateInvoiceItems", request));
