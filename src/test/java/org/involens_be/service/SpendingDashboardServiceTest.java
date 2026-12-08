@@ -77,6 +77,17 @@ class SpendingDashboardServiceTest {
         assertTrue(result.topVendors().isEmpty());
     }
 
+    /** Treats months without approved invoices as zero when calculating the monthly change. */
+    @Test
+    void comparesMonthsWithMissingData() {
+        log.info("Testing monthly comparisons with missing data");
+        when(repository.findSpendingRows(anyLong(), any(), any())).thenReturn(List.of(
+                row("2026-10-01", "1012008", 1L, DocumentState.EXTRACT_SUCCESS)));
+        assertEquals(new BigDecimal("1012008"), service.report(request(10), 12L).changeAmount());
+        assertEquals(new BigDecimal("-1012008"), service.report(request(11), 12L).changeAmount());
+        assertEquals(BigDecimal.ZERO, service.report(request(8), 12L).changeAmount());
+    }
+
     /** Creates the selected year and optional month used by report scenarios. */
     private SpendingDashboardRequest request(Integer month) {
         log.trace("Creating dashboard test filters");

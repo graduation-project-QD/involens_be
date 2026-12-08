@@ -43,7 +43,8 @@ public class SpendingDashboardService {
         Summary annual = summarize(within(approved, yearStart, yearEnd));
         Summary period = summarize(selected);
         BigDecimal previous = summarize(within(approved, previousStart, start.minusDays(1))).totalAmount();
-        BigDecimal change = previous.signum() == 0 ? null : period.totalAmount().subtract(previous);
+        BigDecimal change = request.getMonth() == null && previous.signum() == 0
+                ? null : period.totalAmount().subtract(previous);
         log.debug("Computed comparison. userId={}, previousPeriodHasZeroAmount={}", userId, previous.signum() == 0);
         List<MonthlySpending> months = new ArrayList<>();
         for (int month = 1; month <= 12; month++) {
