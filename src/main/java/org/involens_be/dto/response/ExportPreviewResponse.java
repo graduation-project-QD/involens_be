@@ -54,6 +54,7 @@ public class ExportPreviewResponse {
         @Expose
         @JsonProperty("invoice_date")
         @SerializedName("invoice_date")
+        @com.fasterxml.jackson.annotation.JsonFormat(shape = com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING, pattern = "dd/MM/yyyy")
         private LocalDate invoiceDate;
 
         @Expose

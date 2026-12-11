@@ -179,6 +179,8 @@ class ExportJobControllerTest {
     /** Preserves request filters and counts while returning invoice preview fields without an aggregate amount. */
     @Test
     void previewBindsFiltersAndReturnsApprovedCounts() throws Exception {
+        var log = org.slf4j.LoggerFactory.getLogger(getClass());
+        log.info("Verifying preview date format and ISO request filters");
         when(service.preview(any(), eq(12L), eq(UserRole.EMPLOYEE))).thenAnswer(invocation -> {
             ExportPreviewRequest request = invocation.getArgument(0);
             org.junit.jupiter.api.Assertions.assertEquals("2026-09-01", request.getDateFrom());
@@ -204,9 +206,10 @@ class ExportJobControllerTest {
                 .andExpect(jsonPath("$.data.total_amount").doesNotExist())
                 .andExpect(jsonPath("$.data.items[0].invoice_number").value("000123"))
                 .andExpect(jsonPath("$.data.items[0].seller_name").value("Supplier"))
-                .andExpect(jsonPath("$.data.items[0].invoice_date").value("2026-09-15"))
+                .andExpect(jsonPath("$.data.items[0].invoice_date").value("15/09/2026"))
                 .andExpect(jsonPath("$.data.items[0].total_amount").value(125000.50))
                 .andExpect(jsonPath("$.data.items[0].status").value("APPROVED"));
+        log.info("Preview date format verified");
     }
 
     /** Returns a validation response when the requested export status is unsupported. */

@@ -2,6 +2,7 @@ package org.involens_be.dto.response;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.google.gson.annotations.Expose;
 import com.google.gson.annotations.SerializedName;
 import lombok.Builder;
@@ -27,6 +28,7 @@ public class InvoiceListItemResponse {
     @Expose @JsonProperty("original_filename") @SerializedName("original_filename") private String originalFilename;
     @Expose @JsonProperty("seller_name") @SerializedName("seller_name") private String sellerName;
     @Expose @JsonProperty("invoice_number") @SerializedName("invoice_number") private String invoiceNumber;
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "dd/MM/yyyy")
     @Expose @JsonProperty("invoice_date") @SerializedName("invoice_date") private LocalDate invoiceDate;
     @Expose @JsonProperty("total_amount") @SerializedName("total_amount") private BigDecimal totalAmount;
     @Expose private String currency;

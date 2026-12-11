@@ -59,6 +59,7 @@ public class ExtractionResultResponse {
     @Expose @JsonProperty("seller_address") @SerializedName("seller_address") private String sellerAddress;
     @Expose @JsonProperty("invoice_number") @SerializedName("invoice_number") private String invoiceNumber;
     @Expose @JsonProperty("tax_code") @SerializedName("tax_code") private String taxCode;
+    @com.fasterxml.jackson.annotation.JsonFormat(shape = com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING, pattern = "dd/MM/yyyy")
     @Expose @JsonProperty("invoice_date") @SerializedName("invoice_date") private LocalDate invoiceDate;
     @Expose @JsonProperty("total_amount") @SerializedName("total_amount") private BigDecimal totalAmount;
     @Expose @JsonProperty("items") @SerializedName("items") private List<InvoiceItemResponse> items;
