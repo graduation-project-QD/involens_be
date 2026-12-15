@@ -35,8 +35,8 @@ public interface InvoiceRepository extends JpaRepository<InvoiceEntity, UUID> {
                     or lower(d.originalFilename) like :keywordPattern escape '!'
                     or lower(u.fullName) like :keywordPattern escape '!')
               and (:filterVendors = false or i.vendorId in :vendorIds)
-              and (:dateFrom is null or i.invoiceDate >= :dateFrom)
-              and (:dateTo is null or i.invoiceDate <= :dateTo)
+              and (cast(:dateFrom as date) is null or i.invoiceDate >= :dateFrom)
+              and (cast(:dateTo as date) is null or i.invoiceDate <= :dateTo)
             order by d.uploadedAt desc, d.id desc
             """, countQuery = """
             select count(d.id) from DocumentEntity d
@@ -49,8 +49,8 @@ public interface InvoiceRepository extends JpaRepository<InvoiceEntity, UUID> {
                     or lower(d.originalFilename) like :keywordPattern escape '!'
                     or lower(u.fullName) like :keywordPattern escape '!')
               and (:filterVendors = false or i.vendorId in :vendorIds)
-              and (:dateFrom is null or i.invoiceDate >= :dateFrom)
-              and (:dateTo is null or i.invoiceDate <= :dateTo)
+              and (cast(:dateFrom as date) is null or i.invoiceDate >= :dateFrom)
+              and (cast(:dateTo as date) is null or i.invoiceDate <= :dateTo)
             """)
     Page<InvoiceListRow> findVisibleInvoices(@Param("states") List<DocumentState> states,
             @Param("manager") boolean manager, @Param("userId") Long userId,
