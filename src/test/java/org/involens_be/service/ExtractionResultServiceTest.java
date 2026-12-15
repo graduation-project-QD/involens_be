@@ -565,16 +565,39 @@ class ExtractionResultServiceTest {
         assertEquals("Original seller", invoice.getSellerName());
     }
 
+    /** Verifies creation and partial edits preserve optional currency values without a default. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"currency\":null}", "{\"currency\":\"\"}", "{\"currency\":\"   \"}"})
+    void acceptsOptionalCurrency(String json) throws Exception {
+        var log = org.slf4j.LoggerFactory.getLogger(getClass());
+        log.info("Testing optional currency during invoice review");
+        var request = new ObjectMapper().readValue(json, UpdateInvoiceExtractionRequest.class);
+        var existing = InvoiceEntity.builder().currency("VND").build();
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                service, "applyInvoiceUpdates", existing, request);
+        assertEquals(json.equals("{}") ? "VND" : request.getCurrency(), existing.getCurrency());
+
+        request.setSellerName("Seller");
+        request.setInvoiceDate(LocalDate.now().minusDays(1));
+        request.setTotalAmount(BigDecimal.TEN);
+        InvoiceEntity created = org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                service, "createInvoice", UUID.randomUUID(), UUID.randomUUID(), request);
+        assertNotNull(created);
+        assertEquals(request.getCurrency(), created.getCurrency());
+        log.info("Verified optional currency during invoice review");
+    }
+
     /** Verifies explicit null is rejected for fields required by invoice review validation. */
     @Test
     void partialRequestRejectsNullRequiredFields() throws Exception {
         org.slf4j.LoggerFactory.getLogger(getClass()).info("Testing required invoice PATCH fields");
-        for (String field : List.of("sellerName", "invoiceDate", "totalAmount", "currency")) {
+        for (String field : List.of("sellerName", "invoiceDate", "totalAmount")) {
             UpdateInvoiceExtractionRequest request = new ObjectMapper().findAndRegisterModules().readValue(
                     "{\"" + field + "\":null}", UpdateInvoiceExtractionRequest.class);
             assertThrows(InvalidInvoiceUpdateException.class,
                     () -> org.springframework.test.util.ReflectionTestUtils.invokeMethod(
                             service, "applyInvoiceUpdates", new InvoiceEntity(), request));
         }
+        org.slf4j.LoggerFactory.getLogger(getClass()).info("Verified required invoice PATCH fields");
     }
 }

@@ -47,7 +47,6 @@ public class InvoiceEntity {
     @Column(name = "total_amount", precision = 18, scale = 2)
     private BigDecimal totalAmount;
 
-    @Column(nullable = false)
     private String currency;
 
     @Column(name = "approved_by")

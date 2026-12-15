@@ -9,6 +9,7 @@ import org.involens_be.common.CommonStatus;
 import org.involens_be.common.DocumentState;
 import org.involens_be.common.UploadStatus;
 import org.involens_be.common.UserRole;
+import org.involens_be.dto.response.DocumentStatusResponse;
 import org.involens_be.dto.response.DocumentUploadItemResponse;
 import org.involens_be.dto.response.DocumentUploadResponse;
 import org.involens_be.entity.DocumentEntity;
@@ -19,7 +20,10 @@ import org.involens_be.mapper.DocumentMapper;
 import org.involens_be.repository.DocumentRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -41,6 +45,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Stores document uploads and dispatches AI extraction requests after their metadata is committed. */
 @Slf4j(topic = "DOCUMENT-UPLOAD-SERVICE")
@@ -67,6 +72,7 @@ public class DocumentUploadService {
     private final MinioClient minioClient;
     private final DocumentMapper documentMapper;
     private final ExtractionMessageService extractionMessageService;
+    private final PlatformTransactionManager transactionManager;
 
     @Value("${app.minio.bucket}")
     private String bucket;
@@ -148,117 +154,113 @@ public class DocumentUploadService {
      * @param uploadedById authenticated user's database identifier
      * @return persisted upload result for every submitted file
      */
-    @Transactional
+    @Transactional(propagation = Propagation.NEVER)
     public DocumentUploadResponse uploadDocuments(List<MultipartFile> files, Long uploadedById) {
         log.info("Starting document batch upload. uploadedById={}, fileCount={}", uploadedById, files.size());
-        registerUploadRollbackNotification(files, uploadedById);
         List<DocumentEntity> documents = new ArrayList<>();
-        List<String> uploadedObjectKeys = new ArrayList<>();
-        Set<String> acceptedChecksums = new HashSet<>();
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            /** Removes originals and previews on rollback, including persistence failures during commit. */
-            @Override public void afterCompletion(int status) {
-                log.debug("Checking document storage rollback cleanup. status={}", status);
-                if (status == TransactionSynchronization.STATUS_ROLLED_BACK) {
-                    removeUploadedObjects(uploadedObjectKeys);
-                }
-            }
-        });
-
+        List<String> uploadedKeys = new ArrayList<>();
+        List<String> duplicateKeys = new ArrayList<>();
+        AtomicInteger outcome = new AtomicInteger(TransactionSynchronization.STATUS_ROLLED_BACK);
+        DocumentUploadResponse response;
         try {
+            Set<String> checksums = new HashSet<>();
             for (MultipartFile file : files) {
                 DocumentEntity document = createDocument(file, uploadedById);
-                if (document.getUploadStatus() == UploadStatus.UPLOADING) {
-                    String checksum = calculateChecksum(file);
-                    document.setChecksumSha256(checksum);
-                }
                 documents.add(document);
+                if (document.getUploadStatus() != UploadStatus.UPLOADING) {
+                    continue;
+                }
+                String checksum = calculateChecksum(file);
+                document.setChecksumSha256(checksum);
+                if (!checksums.add(checksum)) {
+                    log.warn("Rejecting duplicate within upload batch. owner={}", uploadedById);
+                    markFailedDocument(document, DUPLICATE_FILE_CODE, DUPLICATE_FILE_MESSAGE);
+                    continue;
+                }
+                storeFile(file, document);
+                uploadedKeys.add(document.getObjectKey());
+                String thumbnail = thumbnails.createAndStore(file, document.getMimeType(), document.getObjectKey());
+                document.setThumbnailObjectKey(thumbnail);
+                if (thumbnail != null) {
+                    uploadedKeys.add(thumbnail);
+                }
             }
 
-            documents.stream()
-                    .filter(document -> document.getUploadStatus() == UploadStatus.UPLOADING)
-                    .map(DocumentEntity::getChecksumSha256)
-                    .distinct()
-                    .sorted()
-                    .forEach(checksum -> {
-                        log.debug("Acquiring document duplicate-check lock. uploadedById={}, checksum={}",
-                                uploadedById, checksum);
-                        documentRepository.acquireChecksumLock(uploadedById, checksum);
-                    });
-
-            for (int index = 0; index < documents.size(); index++) {
-                DocumentEntity document = documents.get(index);
-                if (document.getUploadStatus() == UploadStatus.UPLOADING) {
-                    String checksum = document.getChecksumSha256();
-                    boolean duplicateInBatch = !acceptedChecksums.add(checksum);
-                    boolean duplicateInDatabase = documentRepository
-                            .existsByUploadedByIdAndChecksumSha256AndStatusAndUploadStatus(
-                                    uploadedById, checksum, CommonStatus.ACTIVE, UploadStatus.UPLOADED);
-                    if (duplicateInBatch || duplicateInDatabase) {
-                        log.warn("Document upload rejected because this uploader already submitted its content. uploadedById={}, filename={}, checksum={}, duplicateInBatch={}",
-                                uploadedById, document.getOriginalFilename(), checksum, duplicateInBatch);
-                        markFailedDocument(document, DUPLICATE_FILE_CODE, DUPLICATE_FILE_MESSAGE);
-                    } else {
-                        storeFile(files.get(index), document);
-                        uploadedObjectKeys.add(document.getObjectKey());
-                        String thumbnailKey = thumbnails.createAndStore(files.get(index),
-                                document.getMimeType(), document.getObjectKey());
-                        document.setThumbnailObjectKey(thumbnailKey);
-                        if (thumbnailKey != null) {
-                            uploadedObjectKeys.add(thumbnailKey);
-                        }
+            response = new TransactionTemplate(transactionManager).execute(status -> {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    /** Prevents cleanup of potentially committed objects if commit or a callback fails. */
+                    @Override
+                    public void afterCompletion(int completion) {
+                        outcome.set(completion);
+                        log.debug("Upload transaction completed. owner={}, status={}", uploadedById, completion);
                     }
-                }
-            }
-
-            List<DocumentEntity> savedDocuments = documentRepository.saveAllAndFlush(documents);
-            savedDocuments.forEach(notifications::recordOutcome);
-            savedDocuments.forEach(document -> statusNotifications.afterCommit(document, null));
-            List<DocumentEntity> uploadedDocuments = savedDocuments.stream()
-                    .filter(document -> document.getUploadStatus() == UploadStatus.UPLOADED)
-                    .toList();
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                /** Sends extraction requests only after the uploaded document records are committed. */
-                @Override
-                public void afterCommit() {
-                    log.info("Dispatching extraction requests after document batch commit. count={}", uploadedDocuments.size());
-                    uploadedDocuments.forEach(extractionMessageService::sendExtract);
-                    log.info("Extraction request dispatch completed. count={}", uploadedDocuments.size());
-                }
+                });
+                outcome.set(TransactionSynchronization.STATUS_UNKNOWN);
+                return persistBatch(documents, uploadedById, checksums, duplicateKeys);
             });
-            log.info("Document batch uploaded successfully. uploadedById={}, fileCount={}",
-                    uploadedById, savedDocuments.size());
-            return DocumentUploadResponse.builder()
-                    .items(savedDocuments.stream().map(documentMapper::toUploadItemResponse).toList())
-                    .build();
         } catch (Exception exception) {
-            log.error("Document batch upload failed; starting object storage compensation. uploadedById={}",
-                    uploadedById, exception);
-            removeUploadedObjects(uploadedObjectKeys);
-            uploadedObjectKeys.clear();
+            log.error("Document batch failed. owner={}, status={}", uploadedById, outcome.get(), exception);
+            if (outcome.get() != TransactionSynchronization.STATUS_ROLLED_BACK) {
+                log.error("Preserving objects because rollback was not confirmed. owner={}", uploadedById);
+                throw new IllegalStateException("Upload transaction did not report rollback", exception);
+            }
+            removeUploadedObjects(uploadedKeys);
+            recordUploadRollback(files, uploadedById);
             throw new DocumentUploadBatchException("Không thể tải lên tài liệu. Toàn bộ batch đã được rollback", exception);
         }
+
+        removeUploadedObjects(duplicateKeys);
+        for (DocumentEntity document : documents) {
+            if (document.getStatus() == CommonStatus.ACTIVE) {
+                statusNotifications.notifyCommitted(new DocumentStatusChangedEvent(uploadedById,
+                        new DocumentStatusResponse(document.getId(), document.getCurrentState(),
+                                document.getErrorCode(), document.getErrorMessage())));
+            }
+        }
+        documents.stream().filter(document -> document.getUploadStatus() == UploadStatus.UPLOADED)
+                .forEach(extractionMessageService::sendExtract);
+        log.info("Document batch committed and dispatch completed. owner={}, count={}", uploadedById, documents.size());
+        return response;
     }
 
-    /** Captures filenames and persists a separate failure only after the upload transaction rolls back. */
-    private void registerUploadRollbackNotification(List<MultipartFile> files, Long owner) {
-        log.debug("Registering upload rollback notification. owner={}, count={}", owner, files.size());
-        Map<UUID, String> failedFiles = new java.util.LinkedHashMap<>();
-        files.forEach(file -> failedFiles.put(UUID.randomUUID(), normalizeFilename(file.getOriginalFilename())));
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            /** Records failed files outside the rolled-back transaction without masking the original upload error. */
-            @Override public void afterCompletion(int status) {
-                log.debug("Upload transaction completed. owner={}, status={}", owner, status);
-                if (status != TransactionSynchronization.STATUS_ROLLED_BACK) {
-                    return;
+    /** Locks checksums in stable order and saves outcomes, collecting only this request's redundant keys. */
+    private DocumentUploadResponse persistBatch(List<DocumentEntity> documents, Long owner,
+                                                Set<String> checksums, List<String> duplicateKeys) {
+        log.debug("Persisting document batch. owner={}, count={}", owner, documents.size());
+        checksums.stream().sorted().forEach(checksum -> documentRepository.acquireChecksumLock(owner, checksum));
+        for (DocumentEntity document : documents) {
+            if (document.getUploadStatus() == UploadStatus.UPLOADED && documentRepository
+                    .existsByUploadedByIdAndChecksumSha256AndStatusAndUploadStatus(
+                            owner, document.getChecksumSha256(), CommonStatus.ACTIVE, UploadStatus.UPLOADED)) {
+                log.warn("Rejecting previously uploaded content. owner={}", owner);
+                duplicateKeys.add(document.getObjectKey());
+                if (document.getThumbnailObjectKey() != null) {
+                    duplicateKeys.add(document.getThumbnailObjectKey());
                 }
-                try {
-                    notifications.recordUploadRollback(owner, failedFiles);
-                } catch (RuntimeException exception) {
-                    log.error("Cannot persist rolled-back upload notification. owner={}", owner, exception);
-                }
+                document.setObjectKey(null);
+                document.setThumbnailObjectKey(null);
+                markFailedDocument(document, DUPLICATE_FILE_CODE, DUPLICATE_FILE_MESSAGE);
             }
-        });
+        }
+        List<DocumentEntity> saved = documentRepository.saveAllAndFlush(documents);
+        saved.forEach(notifications::recordOutcome);
+        log.debug("Document batch flushed. owner={}, count={}", owner, saved.size());
+        return DocumentUploadResponse.builder()
+                .items(saved.stream().map(documentMapper::toUploadItemResponse).toList())
+                .build();
+    }
+
+    /** Reports a failed batch outside the upload transaction without masking the original failure. */
+    private void recordUploadRollback(List<MultipartFile> files, Long owner) {
+        log.debug("Recording failed upload. owner={}, count={}", owner, files.size());
+        try {
+            Map<UUID, String> failedFiles = new java.util.LinkedHashMap<>();
+            files.forEach(file -> failedFiles.put(UUID.randomUUID(), normalizeFilename(file.getOriginalFilename())));
+            notifications.recordUploadRollback(owner, failedFiles);
+            log.debug("Failed upload recorded. owner={}", owner);
+        } catch (RuntimeException exception) {
+            log.error("Cannot persist failed upload notification. owner={}", owner, exception);
+        }
     }
 
     /**

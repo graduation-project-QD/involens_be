@@ -20,7 +20,11 @@ import java.util.Locale;
 public class VendorService {
     private final VendorRepository vendors;
 
-    /** Reuses a supplier by seller name or creates an active one without an address in the invoice transaction. */
+    /**
+     * Reuses a supplier by seller name or creates an active one without an address in the invoice transaction.
+     * Holds a per-name transaction lock before the lookup so concurrent invoices reuse one supplier; when legacy
+     * duplicates exist, the oldest supplier is reused instead of failing.
+     */
     @Transactional
     public Long resolveVendorId(String sellerName, String taxCode) {
         log.debug("Resolving invoice supplier. hasSellerName={}", sellerName != null && !sellerName.isBlank());
@@ -28,15 +32,22 @@ public class VendorService {
             log.info("Skipping supplier creation because the invoice has no seller name");
             return null;
         }
+        String name = sellerName.trim();
         try {
-            var existing = vendors.findByNormalizedName(sellerName.trim());
-            if (existing.isPresent()) {
-                Long vendorId = existing.get().getId();
+            log.debug("Acquiring supplier name lock");
+            vendors.acquireNameLock(name);
+            var matches = vendors.findByNormalizedName(name);
+            if (!matches.isEmpty()) {
+                Long vendorId = matches.getFirst().getId();
+                if (matches.size() > 1) {
+                    log.warn("Duplicate suppliers share one normalized name; reusing the oldest. vendorId={}, matches={}",
+                            vendorId, matches.size());
+                }
                 log.debug("Reusing invoice supplier. vendorId={}", vendorId);
                 return vendorId;
             }
             VendorEntity vendor = VendorEntity.builder()
-                    .name(sellerName.trim())
+                    .name(name)
                     .taxCode(taxCode)
                     .status(CommonStatus.ACTIVE.name())
                     .build();

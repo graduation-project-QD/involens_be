@@ -15,8 +15,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.StringUtils;
 
-import java.nio.charset.StandardCharsets;
-
 @Slf4j
 @Configuration // Đánh dấu đây là class cấu hình của Spring
 public class RabbitMqConfig {
@@ -116,40 +114,9 @@ public class RabbitMqConfig {
         /*
          * Callback được gọi mỗi khi resultQueue có message mới.
          */
-        container.setMessageListener(message -> {
-
-            // RabbitMQ body là byte[] -> convert thành String UTF-8
-            String body = new String(
-                    message.getBody(),
-                    StandardCharsets.UTF_8
-            );
-
-            /*
-             * Tổng cộng tối đa 4 lần xử lý:
-             */
-            for (int attempt = 1; attempt <= 4; attempt++) {
-                try {
-                    extractionMessageService.receiveResult(body);
-                    return;
-                } catch (Exception exception) {
-                    log.error(
-                            "Extraction result handling failed. attempt={}",
-                            attempt,
-                            exception
-                    );
-                    if (attempt == 4) {
-                        rabbitTemplate.convertAndSend(
-                                "",
-                                deadLetterQueue,
-                                message
-                        );
-                        log.error(
-                                "Extraction result moved to dead letter queue after three retries"
-                        );
-                    }
-                }
-            }
-        });
+        // Retry với backoff, phân loại lỗi và chuyển sang DLQ được xử lý trong ExtractionMessageService.
+        container.setMessageListener(message ->
+                extractionMessageService.handleResultDelivery(message, deadLetterQueue));
         log.info(
                 "Extraction result listener configured. queue={}, deadLetterQueue={}",
                 resultQueue,

@@ -334,10 +334,11 @@ public class DocumentService {
                 .invoiceNumber(readOptionalText(request.getInvoiceNumber(), "invoiceNumber"))
                 .invoiceDate(readRequiredDate(request.getInvoiceDate(), "invoiceDate"))
                 .totalAmount(readRequiredAmount(request.getTotalAmount(), "totalAmount"))
-                .currency(readRequiredText(request.getCurrency(), "currency"))
+                .currency(readOptionalText(request.getCurrency(), "currency"))
                 .sellerAddress(readOptionalText(request.getSellerAddress(), "sellerAddress"))
                 .taxCode(readOptionalText(request.getTaxCode(), "taxCode"))
                 .build();
+        log.debug("Prepared invoice for review. documentId={}", documentId);
         return invoice;
     }
 
@@ -363,7 +364,7 @@ public class DocumentService {
             invoice.setTotalAmount(readRequiredAmount(request.getTotalAmount(), "totalAmount"));
         }
         if (request.hasField("currency")) {
-            invoice.setCurrency(readRequiredText(request.getCurrency(), "currency"));
+            invoice.setCurrency(readOptionalText(request.getCurrency(), "currency"));
         }
         log.debug("Supplied invoice fields applied. invoiceId={}", invoice.getId());
     }

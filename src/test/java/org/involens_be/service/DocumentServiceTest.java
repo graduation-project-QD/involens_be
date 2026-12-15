@@ -17,7 +17,6 @@ import org.involens_be.exception.DocumentUploadBatchException;
 import org.involens_be.repository.DocumentRepository;
 import org.involens_be.mapper.DocumentMapper;
 import org.mapstruct.factory.Mappers;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,7 +26,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.transaction.support.TransactionSynchronization;
+
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.OffsetDateTime;
@@ -39,8 +38,8 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -69,42 +68,37 @@ class DocumentServiceTest {
     @Mock private DocumentThumbnailService thumbnails;
     @Mock private DocumentStatusNotificationService statusNotifications;
     @Mock private NotificationService notifications;
-
+    @Mock private javax.sql.DataSource dataSource;
+    @Mock private java.sql.Connection connection;
     /** Initializes upload collaborators and transaction callbacks without external connections. */
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         log.info("Setting up document upload service test");
-        TransactionSynchronizationManager.initSynchronization();
+        org.mockito.Mockito.lenient().when(dataSource.getConnection()).thenReturn(connection);
         documentUploadService = new DocumentUploadService(thumbnails, documentRepository,
                 statusNotifications, notifications, minioClient,
-                Mappers.getMapper(DocumentMapper.class), extractionMessageService);
+                Mappers.getMapper(DocumentMapper.class), extractionMessageService,
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(dataSource));
         ReflectionTestUtils.setField(documentUploadService, "bucket", "test-documents");
         log.info("Document upload service test setup completed");
     }
 
-    /** Clears transaction callbacks so one upload test cannot dispatch another test's documents. */
-    @AfterEach
-    void cleanUp() {
-        log.info("Clearing document upload transaction callbacks");
-        TransactionSynchronizationManager.clearSynchronization();
-        log.info("Document upload transaction callbacks cleared");
-    }
-
-    /** Persists the optional preview key and removes both stored objects if transaction commit rolls back. */
+    /** Removes both staged objects when persistence rolls back. */
     @Test
     void storesThumbnailAndCleansBothObjectsOnRollback() throws Exception {
         log.info("Testing thumbnail metadata and rollback compensation");
         var file = new MockMultipartFile("files", "receipt.png", "image/png", new byte[]{1, 2, 3});
         when(thumbnails.createAndStore(eq(file), eq("image/png"), anyString()))
                 .thenReturn("documents/preview.jpg");
-        when(documentRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
-        var response = documentUploadService.uploadDocuments(List.of(file), 12L);
-        assertEquals(UploadStatus.UPLOADED, response.getItems().getFirst().getUploadStatus());
+        when(documentRepository.saveAllAndFlush(any())).thenThrow(new IllegalStateException("flush failed"));
+        assertThrows(DocumentUploadBatchException.class,
+                () -> documentUploadService.uploadDocuments(List.of(file), 12L));
+
         ArgumentCaptor<List<DocumentEntity>> saved = ArgumentCaptor.forClass(List.class);
         verify(documentRepository).saveAllAndFlush(saved.capture());
         assertEquals("documents/preview.jpg", saved.getValue().getFirst().getThumbnailObjectKey());
-        TransactionSynchronizationManager.getSynchronizations().forEach(
-                callback -> callback.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+        verify(connection).rollback();
+
         var removed = ArgumentCaptor.forClass(RemoveObjectArgs.class);
         verify(minioClient, times(2)).removeObject(removed.capture());
         assertEquals(List.of(saved.getValue().getFirst().getObjectKey(), "documents/preview.jpg"),
@@ -121,7 +115,7 @@ class DocumentServiceTest {
         when(documentRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
         var response = documentUploadService.uploadDocuments(List.of(file), 12L);
         assertEquals(UploadStatus.UPLOADED, response.getItems().getFirst().getUploadStatus());
-        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+
         var dispatched = ArgumentCaptor.forClass(DocumentEntity.class);
         verify(extractionMessageService).sendExtract(dispatched.capture());
         assertNull(dispatched.getValue().getThumbnailObjectKey());
@@ -153,13 +147,29 @@ class DocumentServiceTest {
         assertEquals("UNSUPPORTED_FORMAT", response.getItems().getFirst().getErrorCode());
         assertNull(response.getItems().getFirst().getUploadedAt());
         verify(minioClient, never()).putObject(any(PutObjectArgs.class));
-        verifyNoInteractions(extractionMessageService);
-        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+
         verifyNoInteractions(extractionMessageService);
         log.info("Unsupported document upload validation test completed successfully");
     }
 
-    /** Verifies that persistence failure removes uploaded objects and registers no AI dispatch callback. */
+    /** Compensates earlier uploads if storage fails before the batch can start a transaction. */
+    @Test
+    void storageFailureCleansStagedFileBeforeOpeningTransaction() throws Exception {
+        log.info("Testing compensation for partial storage failure");
+        var first = new MockMultipartFile("files", "first.png", "image/png", new byte[]{1});
+        var second = new MockMultipartFile("files", "second.png", "image/png", new byte[]{2});
+        when(minioClient.putObject(any(PutObjectArgs.class))).thenReturn(null)
+                .thenThrow(new java.io.IOException("storage unavailable"));
+
+        assertThrows(DocumentUploadBatchException.class,
+                () -> documentUploadService.uploadDocuments(List.of(first, second), 12L));
+        verify(minioClient).removeObject(any(RemoveObjectArgs.class));
+        verify(notifications).recordUploadRollback(eq(12L), any());
+        verifyNoInteractions(dataSource, documentRepository, statusNotifications, extractionMessageService);
+        log.info("Partial storage failure compensation verified");
+    }
+
+    /** Verifies that persistence failure removes uploaded objects and prevents AI dispatch. */
     @Test
     void uploadDocumentsCompensatesMinioAfterPersistenceFailure() throws Exception {
         log.info("Testing document batch compensation after persistence failure");
@@ -173,14 +183,14 @@ class DocumentServiceTest {
 
         verify(minioClient).putObject(any(PutObjectArgs.class));
         verify(minioClient).removeObject(any(RemoveObjectArgs.class));
-        assertEquals(2, TransactionSynchronizationManager.getSynchronizations().size());
-        TransactionSynchronizationManager.getSynchronizations().forEach(callback -> callback.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+        verify(connection).rollback();
+
         verify(notifications).recordUploadRollback(eq(12L), any());
         verifyNoInteractions(extractionMessageService);
         log.info("Document batch compensation test completed successfully");
     }
 
-    /** Verifies that persisted duplicate content is rejected without uploading or requesting AI extraction. */
+    /** Rejects a persisted duplicate and cleans only the newly staged objects after commit. */
     @Test
     void uploadDocumentsRejectsChecksumAlreadyUploaded() throws Exception {
         log.info("Testing duplicate document rejection against persisted checksums");
@@ -189,6 +199,7 @@ class DocumentServiceTest {
         when(documentRepository.existsByUploadedByIdAndChecksumSha256AndStatusAndUploadStatus(
                 eq(12L), anyString(), eq(CommonStatus.ACTIVE), eq(UploadStatus.UPLOADED)))
                 .thenReturn(true);
+        when(thumbnails.createAndStore(eq(file), anyString(), anyString())).thenReturn("preview.jpg");
         when(documentRepository.saveAllAndFlush(any())).thenAnswer(invocation -> {
             List<DocumentEntity> documents = invocation.getArgument(0);
             documents.forEach(document -> document.setId(UUID.randomUUID()));
@@ -199,9 +210,13 @@ class DocumentServiceTest {
 
         assertEquals(UploadStatus.FAILED, response.getItems().getFirst().getUploadStatus());
         assertEquals("DUPLICATE_FILE", response.getItems().getFirst().getErrorCode());
-        verify(minioClient, never()).putObject(any(PutObjectArgs.class));
-        verifyNoInteractions(extractionMessageService);
-        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        var put = ArgumentCaptor.forClass(PutObjectArgs.class);
+        var removed = ArgumentCaptor.forClass(RemoveObjectArgs.class);
+        verify(minioClient).putObject(put.capture());
+        verify(minioClient, times(2)).removeObject(removed.capture());
+        assertEquals(List.of(put.getValue().object(), "preview.jpg"),
+                removed.getAllValues().stream().map(RemoveObjectArgs::object).toList());
+
         verifyNoInteractions(extractionMessageService);
         log.info("Persisted duplicate document rejection test completed successfully");
     }
@@ -227,9 +242,7 @@ class DocumentServiceTest {
 
         for (Long owner : List.of(12L, 13L, 12L)) {
             documentUploadService.uploadDocuments(List.of(file), owner);
-            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
-            TransactionSynchronizationManager.clearSynchronization();
-            TransactionSynchronizationManager.initSynchronization();
+
         }
 
         assertEquals(List.of(UploadStatus.UPLOADED, UploadStatus.UPLOADED, UploadStatus.FAILED),
@@ -239,7 +252,9 @@ class DocumentServiceTest {
         org.junit.jupiter.api.Assertions.assertNotEquals(persisted.get(0).getId(), persisted.get(1).getId());
         org.junit.jupiter.api.Assertions.assertNotEquals(
                 persisted.get(0).getObjectKey(), persisted.get(1).getObjectKey());
-        verify(minioClient, times(2)).putObject(any(PutObjectArgs.class));
+        verify(minioClient, times(3)).putObject(any(PutObjectArgs.class));
+        verify(minioClient).removeObject(any(RemoveObjectArgs.class));
+        assertNull(persisted.get(2).getObjectKey());
         verify(extractionMessageService).sendExtract(persisted.get(0));
         verify(extractionMessageService).sendExtract(persisted.get(1));
         verifyNoMoreInteractions(extractionMessageService);
@@ -275,10 +290,15 @@ class DocumentServiceTest {
         assertEquals(UploadStatus.FAILED, response.getItems().get(1).getUploadStatus());
         assertEquals("DUPLICATE_FILE", response.getItems().get(1).getErrorCode());
         verify(minioClient, times(1)).putObject(any(PutObjectArgs.class));
-        verifyNoInteractions(extractionMessageService);
-        assertEquals(3, TransactionSynchronizationManager.getSynchronizations().size());
-
-        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        InOrder order = inOrder(minioClient, dataSource, documentRepository, connection,
+                statusNotifications, extractionMessageService);
+        order.verify(minioClient).putObject(any(PutObjectArgs.class));
+        order.verify(dataSource).getConnection();
+        order.verify(documentRepository).saveAllAndFlush(any());
+        order.verify(connection).commit();
+        order.verify(connection).close();
+        order.verify(statusNotifications, times(2)).notifyCommitted(any());
+        order.verify(extractionMessageService).sendExtract(any());
 
         ArgumentCaptor<DocumentEntity> extractionDocument = ArgumentCaptor.forClass(DocumentEntity.class);
         verify(extractionMessageService).sendExtract(extractionDocument.capture());
@@ -429,7 +449,7 @@ class DocumentServiceTest {
         verifyNoMoreInteractions(extractionMessageService);
         verify(documentRepository).saveAndFlush(document);
         verifyNoInteractions(minioClient);
-        assertTrue(TransactionSynchronizationManager.getSynchronizations().isEmpty());
+        assertFalse(TransactionSynchronizationManager.isSynchronizationActive());
         log.info("Extraction retry dispatch failure test completed successfully");
     }
 
@@ -454,7 +474,7 @@ class DocumentServiceTest {
         order.verify(documentRepository).saveAndFlush(document);
         verifyNoMoreInteractions(extractionMessageService);
         verifyNoInteractions(minioClient);
-        assertTrue(TransactionSynchronizationManager.getSynchronizations().isEmpty());
+        assertFalse(TransactionSynchronizationManager.isSynchronizationActive());
         log.info("Extraction retry persistence failure test completed successfully");
     }
 
@@ -529,7 +549,7 @@ class DocumentServiceTest {
         order.verify(documentRepository).saveAndFlush(document);
         verifyNoMoreInteractions(documentRepository, extractionMessageService);
         verifyNoInteractions(minioClient);
-        assertTrue(TransactionSynchronizationManager.getSynchronizations().isEmpty());
+        assertFalse(TransactionSynchronizationManager.isSynchronizationActive());
         log.info("Successful extraction retry verified. documentId={}", originalId);
     }
 

@@ -7,7 +7,6 @@ import org.involens_be.repository.VendorRepository;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -20,7 +19,7 @@ class VendorServiceTest {
     void createsSupplierForNewSeller() {
         log.info("Testing supplier creation for a new seller");
         var repository = mock(VendorRepository.class);
-        when(repository.findByNormalizedName("ABC")).thenReturn(Optional.empty());
+        when(repository.findByNormalizedName("ABC")).thenReturn(List.of());
         when(repository.save(any(VendorEntity.class))).thenAnswer(invocation -> {
             VendorEntity vendor = invocation.getArgument(0);
             vendor.setId(7L);
@@ -37,9 +36,35 @@ class VendorServiceTest {
         log.info("Testing supplier reuse by seller name");
         var repository = mock(VendorRepository.class);
         var vendor = VendorEntity.builder().id(7L).name("ABC").taxCode("OLD-TAX").status("ACTIVE").build();
-        when(repository.findByNormalizedName("abc")).thenReturn(Optional.of(vendor));
+        when(repository.findByNormalizedName("abc")).thenReturn(List.of(vendor));
         assertEquals(7L, new VendorService(repository).resolveVendorId(" abc ", "NEW-TAX"));
         assertEquals("OLD-TAX", vendor.getTaxCode());
+        verify(repository, never()).save(any());
+    }
+
+    /** Locks the normalized seller name before looking it up so concurrent invoices cannot both create it. */
+    @Test
+    void locksSellerNameBeforeLookup() {
+        log.info("Testing supplier name lock ordering");
+        var repository = mock(VendorRepository.class);
+        when(repository.findByNormalizedName("ABC")).thenReturn(List.of());
+        when(repository.save(any(VendorEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        new VendorService(repository).resolveVendorId("  ABC ", null);
+        var order = inOrder(repository);
+        order.verify(repository).acquireNameLock("ABC");
+        order.verify(repository).findByNormalizedName("ABC");
+        order.verify(repository).save(any(VendorEntity.class));
+    }
+
+    /** Reuses the oldest supplier when legacy duplicates share a name instead of failing the invoice. */
+    @Test
+    void reusesOldestSupplierWhenDuplicatesExist() {
+        log.info("Testing supplier resolution with legacy duplicates");
+        var repository = mock(VendorRepository.class);
+        var oldest = VendorEntity.builder().id(10L).name("Minh Phat").status("ACTIVE").build();
+        var duplicate = VendorEntity.builder().id(11L).name("MINH PHAT ").status("ACTIVE").build();
+        when(repository.findByNormalizedName("Minh Phat")).thenReturn(List.of(oldest, duplicate));
+        assertEquals(10L, new VendorService(repository).resolveVendorId("Minh Phat", null));
         verify(repository, never()).save(any());
     }
 

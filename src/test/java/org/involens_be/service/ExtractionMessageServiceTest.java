@@ -327,4 +327,66 @@ class ExtractionMessageServiceTest {
         verifyNoInteractions(rabbitTemplate, notifications);
         log.info("Publish-only extraction configuration failures test completed successfully");
     }
+
+    /** Creates a result handler with no retry delay so delivery tests run instantly. */
+    private ExtractionMessageService resultHandler(AiExtractionResultService results) {
+        var service = new ExtractionMessageService(rabbitTemplate, new Gson(), statusNotifications, notifications, results);
+        ReflectionTestUtils.setField(service, "resultRetryDelaysMillis", new long[]{0, 0, 0});
+        return service;
+    }
+
+    /** Builds a raw AI result delivery as RabbitMQ would hand it to the listener. */
+    private Message resultDelivery() {
+        return new Message("{\"status\":0}".getBytes(StandardCharsets.UTF_8), new MessageProperties());
+    }
+
+    /** Recovers from a transient database fault on a later attempt without touching the dead letter queue. */
+    @Test
+    void retriesTransientResultFailureUntilItSucceeds() {
+        log.info("Testing transient extraction result failure recovery");
+        var results = org.mockito.Mockito.mock(AiExtractionResultService.class);
+        doThrow(new org.springframework.dao.QueryTimeoutException("database busy"))
+                .doNothing().when(results).saveResult("{\"status\":0}");
+        resultHandler(results).handleResultDelivery(resultDelivery(), "result-dlq");
+        verify(results, times(2)).saveResult("{\"status\":0}");
+        verifyNoInteractions(rabbitTemplate);
+    }
+
+    /** Sends invalid results to the dead letter queue immediately because retrying cannot fix them. */
+    @Test
+    void movesInvalidResultToDeadLetterQueueWithoutRetry() {
+        log.info("Testing invalid extraction result routing");
+        var results = org.mockito.Mockito.mock(AiExtractionResultService.class);
+        doThrow(new IllegalArgumentException("AI result document does not exist"))
+                .when(results).saveResult(any());
+        Message delivery = resultDelivery();
+        resultHandler(results).handleResultDelivery(delivery, "result-dlq");
+        verify(results, times(1)).saveResult(any());
+        verify(rabbitTemplate).send("", "result-dlq", delivery);
+    }
+
+    /** Moves a result to the dead letter queue only after all four attempts fail. */
+    @Test
+    void movesResultToDeadLetterQueueAfterFourFailures() {
+        log.info("Testing exhausted extraction result retries");
+        var results = org.mockito.Mockito.mock(AiExtractionResultService.class);
+        doThrow(new org.springframework.dao.QueryTimeoutException("database down"))
+                .when(results).saveResult(any());
+        Message delivery = resultDelivery();
+        resultHandler(results).handleResultDelivery(delivery, "result-dlq");
+        verify(results, times(4)).saveResult(any());
+        verify(rabbitTemplate).send("", "result-dlq", delivery);
+    }
+
+    /** Propagates a dead letter publish failure so RabbitMQ requeues the result instead of dropping it. */
+    @Test
+    void propagatesDeadLetterPublishFailureSoDeliveryIsRequeued() {
+        log.info("Testing dead letter publish failure propagation");
+        var results = org.mockito.Mockito.mock(AiExtractionResultService.class);
+        doThrow(new IllegalArgumentException("Invalid AI result JSON")).when(results).saveResult(any());
+        Message delivery = resultDelivery();
+        doThrow(new AmqpException("broker unavailable")).when(rabbitTemplate).send("", "result-dlq", delivery);
+        org.junit.jupiter.api.Assertions.assertThrows(AmqpException.class,
+                () -> resultHandler(results).handleResultDelivery(delivery, "result-dlq"));
+    }
 }

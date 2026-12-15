@@ -32,6 +32,9 @@ public class ExtractionMessageService {
     private final NotificationService notifications;
     private final AiExtractionResultService aiExtractionResultService;
     private static final int MAX_SEND_ATTEMPTS = 4;
+    private static final int MAX_RESULT_ATTEMPTS = 4;
+    /** Waits before the second, third and fourth result-processing attempts so transient database faults can clear. */
+    private long[] resultRetryDelaysMillis = {1_000, 5_000, 15_000};
     public static final String DISPATCH_FAILED_CODE = "EXTRACTION_DISPATCH_FAILED";
     public static final String DISPATCH_FAILED_MESSAGE = "Không thể gửi tài liệu sang AI trích xuất";
 
@@ -124,6 +127,64 @@ public class ExtractionMessageService {
         } catch (RuntimeException exception) {
             log.error("Document state update after extraction dispatch failed. documentId={}",
                     documentId, exception);
+        }
+    }
+
+    /**
+     * Processes one AI result delivery with up to four attempts, waiting 1s, 5s and 15s between attempts.
+     * Invalid results (IllegalArgumentException) skip retries; exhausted or invalid results are moved to the
+     * dead letter queue. If that move fails, the exception propagates so RabbitMQ requeues the delivery.
+     *
+     * @param message raw delivery from the AI result queue
+     * @param deadLetterQueue queue receiving results that cannot be persisted
+     */
+    public void handleResultDelivery(Message message, String deadLetterQueue) {
+        log.info("Handling extraction result delivery");
+        String body = new String(message.getBody(), StandardCharsets.UTF_8);
+        for (int attempt = 1; attempt <= MAX_RESULT_ATTEMPTS; attempt++) {
+            try {
+                receiveResult(body);
+                log.info("Extraction result delivery handled. attempt={}", attempt);
+                return;
+            } catch (IllegalArgumentException exception) {
+                log.error("Extraction result is invalid; skipping retries. attempt={}", attempt, exception);
+                moveToDeadLetterQueue(message, deadLetterQueue);
+                return;
+            } catch (RuntimeException exception) {
+                log.error("Extraction result handling failed. attempt={}, maxAttempts={}",
+                        attempt, MAX_RESULT_ATTEMPTS, exception);
+                if (attempt == MAX_RESULT_ATTEMPTS) {
+                    moveToDeadLetterQueue(message, deadLetterQueue);
+                    return;
+                }
+                waitBeforeResultRetry(attempt);
+            }
+        }
+    }
+
+    /** Pauses before the next result attempt; an interruption propagates so the delivery is requeued, not lost. */
+    private void waitBeforeResultRetry(int attempt) {
+        long delay = resultRetryDelaysMillis[attempt - 1];
+        log.info("Waiting before retrying extraction result. nextAttempt={}, delayMillis={}", attempt + 1, delay);
+        try {
+            Thread.sleep(delay);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            log.warn("Extraction result retry interrupted; returning delivery to the result queue");
+            throw new IllegalStateException("Extraction result retry interrupted", exception);
+        }
+    }
+
+    /** Publishes the original delivery to the dead letter queue; a publish failure propagates to requeue it. */
+    private void moveToDeadLetterQueue(Message message, String deadLetterQueue) {
+        log.info("Moving extraction result to dead letter queue. deadLetterQueue={}", deadLetterQueue);
+        try {
+            rabbitTemplate.send("", deadLetterQueue, message);
+            log.error("Extraction result moved to dead letter queue. deadLetterQueue={}", deadLetterQueue);
+        } catch (RuntimeException exception) {
+            log.error("Cannot move extraction result to dead letter queue; delivery will be requeued. deadLetterQueue={}",
+                    deadLetterQueue, exception);
+            throw exception;
         }
     }
 

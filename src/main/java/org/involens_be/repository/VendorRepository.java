@@ -8,12 +8,22 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
-import java.util.Optional;
 
 public interface VendorRepository extends JpaRepository<VendorEntity, Long> {
-    /** Finds the supplier shared by invoices whose seller names differ only in case or surrounding spaces. */
-    @Query("select v from VendorEntity v where lower(trim(v.name)) = lower(trim(:name))")
-    Optional<VendorEntity> findByNormalizedName(@Param("name") String name);
+    /**
+     * Serializes supplier lookup and creation for one normalized seller name until the caller's
+     * transaction completes, so concurrent invoices cannot create duplicate suppliers.
+     */
+    @Query(value = "select 1 from pg_advisory_xact_lock(hashtextextended(lower(trim(:name)), 1))",
+            nativeQuery = true)
+    Integer acquireNameLock(@Param("name") String name);
+
+    /**
+     * Finds suppliers whose names differ only in case or surrounding spaces, oldest first,
+     * so callers can tolerate legacy duplicates by reusing the first match.
+     */
+    @Query("select v from VendorEntity v where lower(trim(v.name)) = lower(trim(:name)) order by v.id asc")
+    List<VendorEntity> findByNormalizedName(@Param("name") String name);
 
     /** Lists each active supplier once when an eligible invoice belongs to the uploader. */
     @Query("""
