@@ -8,12 +8,12 @@ public class InvalidCredentialsException extends RuntimeException {
     /** Reports an unsuccessful login without exposing which credential was incorrect. */
     public InvalidCredentialsException() {
         this("Email or password is incorrect");
-        log.debug("Invalid login credentials reported");
+        log.info("Start initializing the invalid credentials exception.");
     }
 
     /** Reports an authentication failure with the approved account-availability message. */
     public InvalidCredentialsException(String message) {
         super(message);
-        log.debug("Authentication failure reported: {}", message);
+        log.info("Start initializing the invalid credentials exception.");
     }
 }

@@ -26,18 +26,15 @@ public class RabbitMqConfig {
             @Value("${app.rabbitmq.extract.exchange:}") String exchangeName,
             @Value("${app.rabbitmq.extract.queue:}") String queueName,
             @Value("${app.rabbitmq.extract.routing-key:}") String routingKey) {
-        log.info("Configuring AI extraction RabbitMQ topology");
+        log.info("Start configuring extraction queues and bindings.");
         if (!StringUtils.hasText(exchangeName) || !StringUtils.hasText(queueName)
                 || !StringUtils.hasText(routingKey)) {
-            log.error("AI extraction exchange, queue and routing key must be configured");
             throw new IllegalStateException("RabbitMQ extraction exchange, queue and routing key must be configured");
         }
         DirectExchange exchange = new DirectExchange(exchangeName, true, false);
         Queue queue = new Queue(queueName, true);
         Declarables topology = new Declarables(exchange, queue,
                 BindingBuilder.bind(queue).to(exchange).with(routingKey));
-        log.info("AI extraction RabbitMQ topology configured. exchange={}, queue={}, routingKey={}",
-                exchangeName, queueName, routingKey);
         return topology;
     }
 
@@ -60,15 +57,14 @@ public class RabbitMqConfig {
             // Queue chứa các message xử lý thất bại sau khi retry
             @Value("${app.rabbitmq.result.dead-letter-queue:}")
             String deadLetterQueue) {
+        log.info("Start configuring the result listener.");
 
-        log.info("Configuring extraction result listener");
 
         // Validate result routing and the queues required by the listener.
         if (!StringUtils.hasText(resultExchange)
                 || !StringUtils.hasText(resultRoutingKey)
                 || !StringUtils.hasText(resultQueue)
                 || !StringUtils.hasText(deadLetterQueue)) {
-            log.error("RabbitMQ result exchange, routing key, queue and dead letter queue must be configured");
             throw new IllegalStateException(
                     "RabbitMQ result exchange, routing key, queue and dead letter queue must be configured"
             );
@@ -92,8 +88,6 @@ public class RabbitMqConfig {
         admin.declareExchange(exchange);
         admin.declareQueue(queue);
         admin.declareBinding(BindingBuilder.bind(queue).to(exchange).with(resultRoutingKey));
-        log.info("AI result RabbitMQ routing configured. exchange={}, queue={}, routingKey={}",
-                resultExchange, resultQueue, resultRoutingKey);
 
         admin.declareQueue(
                 new Queue(deadLetterQueue, true)
@@ -117,11 +111,6 @@ public class RabbitMqConfig {
         // Retry với backoff, phân loại lỗi và chuyển sang DLQ được xử lý trong ExtractionMessageService.
         container.setMessageListener(message ->
                 extractionMessageService.handleResultDelivery(message, deadLetterQueue));
-        log.info(
-                "Extraction result listener configured. queue={}, deadLetterQueue={}",
-                resultQueue,
-                deadLetterQueue
-        );
         // Đưa Listener Container vào Spring Context
         return container;
     }

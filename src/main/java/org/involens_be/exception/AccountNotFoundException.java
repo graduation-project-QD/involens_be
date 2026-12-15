@@ -7,6 +7,6 @@ public class AccountNotFoundException extends RuntimeException {
     /** Reports that the requested account no longer exists. */
     public AccountNotFoundException() {
         super("Account not found");
-        log.warn("Requested account was not found");
+        log.info("Start initializing the account not found exception.");
     }
 }

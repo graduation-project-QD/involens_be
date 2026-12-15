@@ -29,7 +29,7 @@ public class VendorItemReportService {
     /** Summarizes successful supplier invoices within the caller's upload visibility and inclusive dates. */
     @Transactional(readOnly = true)
     public VendorItemReportResponse report(VendorItemReportRequest request, Long userId, UserRole role) {
-        log.info("Starting supplier item report. vendorId={}, userId={}, role={}", request.getVendorId(), userId, role);
+        log.info("Start building a vendor item report.");
         if (request.getVendorId() == null) {
             throw new InvalidVendorItemReportException("vendorId is required");
         }
@@ -39,7 +39,6 @@ public class VendorItemReportService {
             throw new InvalidVendorItemReportException("dateFrom must be on or before dateTo");
         }
         boolean manager = role == UserRole.MANAGER;
-        log.debug("Applying supplier report visibility. allUploads={}", manager);
         List<ReportRow> rows = repository.findReportRows(request.getVendorId(), from, to, manager, userId);
         Map<String, List<ReportRow>> groups = new HashMap<>();
         Set<UUID> invoices = new HashSet<>();
@@ -56,28 +55,25 @@ public class VendorItemReportService {
             items.add(summarize(group, revenue));
         }
         items.sort(Comparator.comparing(Item::totalAmount).reversed().thenComparing(Item::itemName));
-        log.info("Supplier item report completed. invoices={}, items={}", invoices.size(), items.size());
         return new VendorItemReportResponse(revenue, invoices.size(), items.size(), items);
     }
 
     /** Exports the same supplier selection and aggregates used by the screen, including empty selections. */
     @Transactional(readOnly = true)
     public byte[] exportExcel(VendorItemReportRequest request, Long userId, UserRole role) {
-        log.info("Starting supplier item Excel export. vendorId={}, userId={}", request.getVendorId(), userId);
+        log.info("Start exporting a vendor report.");
         VendorItemReportResponse response = report(request, userId, role);
         try {
             byte[] bytes = excelWriter.write(request, response);
-            log.info("Supplier item Excel export completed. bytes={}", bytes.length);
             return bytes;
         } catch (IOException | RuntimeException exception) {
-            log.error("Supplier item Excel export failed. vendorId={}", request.getVendorId(), exception);
             throw new InvoiceExportException(exception);
         }
     }
 
     /** Calculates quantity, weighted price, observed price range and revenue share for one normalized item name. */
     private Item summarize(List<ReportRow> rows, BigDecimal revenue) {
-        log.trace("Aggregating supplier item. rows={}", rows.size());
+        log.info("Start summarizing vendor items.");
         BigDecimal quantity = BigDecimal.ZERO;
         BigDecimal amount = BigDecimal.ZERO;
         BigDecimal min = rows.getFirst().unitPrice();
@@ -97,7 +93,7 @@ public class VendorItemReportService {
 
     /** Parses a required ISO invoice date and reports malformed or omitted filters as client errors. */
     private LocalDate parseDate(String value, String field) {
-        log.debug("Parsing supplier report date. field={}", field);
+        log.info("Start parsing a report date.");
         if (value == null || value.isBlank()) {
             throw new InvalidVendorItemReportException(field + " is required");
         }

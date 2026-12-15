@@ -19,7 +19,7 @@ public class VendorItemReportExcelWriter {
 
     /** Creates a numeric Excel report with selection filters, summary totals and all grouped item rows. */
     public byte[] write(VendorItemReportRequest request, VendorItemReportResponse report) throws IOException {
-        log.info("Creating supplier item workbook. items={}", report.totalItems());
+        log.info("Start writing a vendor report workbook.");
         try (SXSSFWorkbook workbook = new SXSSFWorkbook(100);
              ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             workbook.setCompressTempFiles(true);
@@ -56,7 +56,6 @@ public class VendorItemReportExcelWriter {
             total.getCell(1).setCellStyle(bold);
             writeNumber(total, 6, report.totalRevenue().doubleValue(), number);
             workbook.write(output);
-            log.info("Supplier item workbook completed. rows={}, sheets={}", ordinal, workbook.getNumberOfSheets());
             return output.toByteArray();
         }
     }
@@ -64,7 +63,7 @@ public class VendorItemReportExcelWriter {
     /** Adds the selected supplier and dates, summary indicators and Vietnamese column headers. */
     private Sheet createSheet(Workbook workbook, VendorItemReportRequest request,
                               VendorItemReportResponse report, CellStyle bold) {
-        log.debug("Creating supplier report sheet");
+        log.info("Start creating a vendor report sheet.");
         Sheet sheet = workbook.createSheet("Bao cao " + (workbook.getNumberOfSheets() + 1));
         sheet.createRow(0).createCell(0).setCellValue("Báo cáo mặt hàng theo nhà cung cấp");
         sheet.getRow(0).getCell(0).setCellStyle(bold);
@@ -90,7 +89,7 @@ public class VendorItemReportExcelWriter {
 
     /** Writes a numeric report value with its display format, retaining spreadsheet arithmetic support. */
     private void writeNumber(Row row, int column, double value, CellStyle style) {
-        log.trace("Writing supplier report numeric cell. row={}, column={}", row.getRowNum(), column);
+        log.info("Start writing a numeric cell.");
         Cell cell = row.createCell(column);
         cell.setCellValue(value);
         cell.setCellStyle(style);

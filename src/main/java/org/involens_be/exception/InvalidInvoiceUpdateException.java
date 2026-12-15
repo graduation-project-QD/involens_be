@@ -8,6 +8,6 @@ public class InvalidInvoiceUpdateException extends RuntimeException {
     /** Reports invalid invoice correction data before the review outcome is persisted. */
     public InvalidInvoiceUpdateException(String message) {
         super(message);
-        log.warn("Invoice correction validation failed: {}", message);
+        log.info("Start initializing the invalid invoice update exception.");
     }
 }

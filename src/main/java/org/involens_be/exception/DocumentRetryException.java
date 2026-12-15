@@ -18,14 +18,14 @@ public class DocumentRetryException extends RuntimeException {
     /** Reports why an existing document could not be submitted for AI extraction again. */
     public DocumentRetryException(Reason reason, String message) {
         super(message);
+        log.info("Start initializing the document retry exception.");
         this.reason = reason;
-        log.warn("Document extraction retry failed. reason={}, message={}", reason, message);
     }
 
     /** Preserves the dispatch or persistence failure that prevented an extraction retry. */
     public DocumentRetryException(Reason reason, String message, Throwable cause) {
         super(message, cause);
+        log.info("Start initializing the document retry exception.");
         this.reason = reason;
-        log.warn("Document extraction retry failed. reason={}, message={}", reason, message);
     }
 }

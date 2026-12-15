@@ -49,41 +49,42 @@ public class InvoiceController {
             @Valid @ModelAttribute("filters") @ParameterObject InvoiceListRequest request,
             @RequestBody InvoiceListRequest.Filters body,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start listing extracted invoices. userId={}, hasQuery={}, vendor_ids={}, date_from={}, date_to={}, current_state={}, page={}, page_size={}",
+            jwt == null ? null : jwt.getClaims().get("userId"),
+            body.q() != null && !body.q().isBlank(), body.vendor_ids(), request.getDate_from(),
+            request.getDate_to(), request.getCurrent_state(), request.getPage(),
+            request.getPage_size());
         Long userId = readUserId(jwt);
         UserRole role = readRole(jwt);
-        log.info("Received extracted-invoice list request. userId={}, role={}", userId, role);
         request.setQ(body.q());
         request.setVendor_ids(body.vendor_ids());
         var response = invoiceService.listInvoices(request, userId, role);
-        log.info("Extracted-invoice list request completed. userId={}", userId);
         return BaseResponse.success(response);
     }
 
     /** Binds date, state and pagination from the URL while text and supplier selections come from JSON. */
     @InitBinder("filters")
     public void bindQueryFilters(WebDataBinder binder) {
-        log.debug("Binding invoice date, state and pagination query filters");
+        log.info("Start binding invoice filters.");
         binder.setAllowedFields("date_from", "date_to", "current_state", "page", "page_size");
     }
 
     /** Reads the authenticated uploader identifier used to limit employee invoice visibility. */
     private Long readUserId(Jwt jwt) {
-        log.debug("Reading invoice caller identifier");
+        log.info("Start reading the caller ID.");
         Object userId = jwt.getClaim("userId");
         if (userId instanceof Number number) {
             return number.longValue();
         }
-        log.error("Invoice caller token has no numeric userId claim");
         throw new IllegalStateException("Authenticated token does not contain a valid userId");
     }
 
     /** Reads the authenticated role that determines global or uploader-scoped invoice access. */
     private UserRole readRole(Jwt jwt) {
-        log.debug("Reading invoice caller role");
+        log.info("Start reading the caller role.");
         try {
             return UserRole.valueOf(jwt.getClaimAsString("role"));
         } catch (IllegalArgumentException | NullPointerException exception) {
-            log.error("Invoice caller token has no valid role claim", exception);
             throw new IllegalStateException("Authenticated token does not contain a valid role", exception);
         }
     }

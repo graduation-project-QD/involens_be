@@ -26,7 +26,7 @@ public class InvoiceExcelWriter {
 
     /** Creates the invoice-only workbook from bounded database batches, splitting full Excel sheets. */
     public byte[] write(IntFunction<List<InvoiceExportRow>> loadBatch) throws IOException {
-        log.info("Starting invoice accounting workbook creation");
+        log.info("Start writing the invoice workbook.");
         try (SXSSFWorkbook workbook = new SXSSFWorkbook(100);
              ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             workbook.setCompressTempFiles(true);
@@ -55,20 +55,19 @@ public class InvoiceExcelWriter {
                     writeInvoice(sheet.createRow(rowIndex++), invoice, ++count,
                             dateStyle, amountStyle);
                 }
-                log.debug("Invoice export batch written. batch={}, totalRows={}", batchIndex, count);
             }
             if (count == 0) {
                 throw new NoInvoicesToExportException();
             }
             sheet.setAutoFilter(new CellRangeAddress(0, rowIndex - 1, 0, HEADERS.length - 1));
             workbook.write(output);
-            log.info("Invoice workbook created successfully. rows={}, sheets={}", count, workbook.getNumberOfSheets());
             return output.toByteArray();
         }
     }
 
     /** Adds the approved Vietnamese accounting headers and freezes them on each invoice sheet. */
     private Sheet createSheet(Workbook workbook, CellStyle headerStyle) {
+        log.info("Start creating an invoice sheet.");
         int sheetNumber = workbook.getNumberOfSheets() + 1;
         Sheet sheet = workbook.createSheet(sheetNumber == 1 ? "Hóa đơn" : "Hóa đơn " + sheetNumber);
         Row header = sheet.createRow(0);
@@ -79,13 +78,13 @@ public class InvoiceExcelWriter {
             sheet.setColumnWidth(column, (column == 2 || column == 3 ? 40 : 22) * 256);
         }
         sheet.createFreezePane(0, 1);
-        log.debug("Created invoice worksheet. name={}", sheet.getSheetName());
         return sheet;
     }
 
     /** Writes invoice summaries, keeping supplier details as text and amounts and dates as Excel values. */
     private void writeInvoice(Row row, InvoiceExportRow source, long ordinal,
                               CellStyle dateStyle, CellStyle amountStyle) {
+        log.info("Start writing an invoice row.");
         var invoice = source;
         row.createCell(0).setCellValue(ordinal);
         Cell date = row.createCell(1);
@@ -101,6 +100,5 @@ public class InvoiceExcelWriter {
             amount.setCellStyle(amountStyle);
         }
         row.createCell(5).setCellValue(source.state() == DocumentState.EXTRACT_SUCCESS ? "Đã duyệt" : "Chờ duyệt");
-        log.trace("Invoice written to accounting workbook. invoiceId={}, ordinal={}", invoice.id(), ordinal);
     }
 }

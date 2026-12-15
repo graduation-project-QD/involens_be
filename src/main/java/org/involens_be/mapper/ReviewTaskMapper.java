@@ -28,19 +28,18 @@ public interface ReviewTaskMapper {
     /** Presents stored review concerns in Vietnamese without changing persisted AI diagnostics. */
     @Named("vietnameseReason")
     default String vietnameseReason(String reason) {
-        LOG.debug("Translating review concerns for the queue response");
+        LOG.info("Start translating review reasons.");
         if (reason == null || reason.isBlank()) {
             return reason;
         }
         String translated = Arrays.stream(reason.split("; ", -1))
                 .map(this::translateConcern).collect(Collectors.joining("; "));
-        LOG.debug("Review concern translation completed");
         return translated;
     }
 
     /** Translates known backend diagnostics and AI warnings, preserving unrecognized concerns verbatim. */
     private String translateConcern(String concern) {
-        LOG.debug("Mapping a review concern to its Vietnamese description");
+        LOG.info("Start translating a review concern.");
         if ("FIELD_ABSENT".equals(concern)) {
             return "Trích xuất thiếu trường dữ liệu";
         }
@@ -64,9 +63,8 @@ public interface ReviewTaskMapper {
                     }
                 }
             } catch (JsonParseException exception) {
-                LOG.debug("Preserving a review concern that is not valid warning JSON", exception);
+                // Keep the original concern if it is not valid warning JSON.
             }
-            LOG.debug("Preserving an unrecognized AI warning");
             return concern;
         }
         int separator = concern.indexOf(": ");
@@ -88,7 +86,7 @@ public interface ReviewTaskMapper {
 
     /** Labels known invoice fields and line items while retaining unknown AI field paths for diagnosis. */
     private String fieldLabel(String path) {
-        LOG.debug("Resolving the display label for a review field");
+        LOG.info("Start resolving a field label.");
         if (path.matches("line_items\\[\\d+](\\.(item_name|quantity|unit_price|line_total))?")) {
             int bracket = path.indexOf(']');
             String line = "Dòng hàng " + new java.math.BigInteger(path.substring(11, bracket)).add(java.math.BigInteger.ONE);
@@ -116,6 +114,7 @@ public interface ReviewTaskMapper {
 
     /** Treats persisted review-task timestamps as UTC and adds an explicit UTC offset. */
     default OffsetDateTime toUtc(LocalDateTime timestamp) {
+        LOG.info("Start converting a timestamp to UTC.");
         return timestamp == null ? null : timestamp.atOffset(ZoneOffset.UTC);
     }
 }

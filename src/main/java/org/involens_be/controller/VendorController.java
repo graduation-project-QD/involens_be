@@ -39,21 +39,20 @@ public class VendorController {
     public BaseResponse<List<VendorListItemResponse>> list(
             @RequestParam(name = "q", required = false) String query,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start listing vendors. userId={}, hasQuery={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), query != null && !query.isBlank());
         Long userId = readUserId(jwt);
-        log.info("Received supplier list request. userId={}", userId);
         var result = vendorService.listVendors(userId, query);
-        log.info("Supplier list request completed. userId={}", userId);
         return BaseResponse.success(result);
     }
 
     /** Reads the trusted uploader ID from the authenticated token to enforce supplier visibility. */
     private Long readUserId(Jwt jwt) {
-        log.debug("Reading supplier caller identifier");
+        log.info("Start reading the caller ID.");
         Object userId = jwt.getClaim("userId");
         if (userId instanceof Number number) {
             return number.longValue();
         }
-        log.error("Supplier caller token has no numeric userId claim");
         throw new IllegalStateException("Authenticated token does not contain a valid userId");
     }
 }

@@ -21,7 +21,7 @@ public class OpenApiConfig {
      */
     @Bean
     public OpenAPI involensOpenApi() {
-        log.info("Configuring Involens OpenAPI documentation");
+        log.info("Start building the OpenAPI definition.");
         OpenAPI openApi = new OpenAPI()
                 .info(new Info()
                         .title("Involens API")
@@ -33,7 +33,6 @@ public class OpenApiConfig {
                                 .type(SecurityScheme.Type.HTTP)
                                 .scheme("bearer")
                                 .bearerFormat("JWT")));
-        log.info("Involens OpenAPI documentation configured successfully");
         return openApi;
     }
 }

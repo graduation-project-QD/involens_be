@@ -59,11 +59,10 @@ public class ExtractionMessageService {
      * Records PROCESSING on success or PENDING_FAILURE on dispatch failure without resending on a database failure.
      */
     public void sendExtract(DocumentEntity document) {
-        log.info("Dispatching uploaded document for extraction. documentId={}", document.getId());
+        log.info("Start dispatching an extraction request.");
         DocumentState dispatchState = publishExtract(document)
                 ? DocumentState.PROCESSING : DocumentState.PENDING_FAILURE;
         markDocumentDispatchState(document, dispatchState);
-        log.info("Uploaded document extraction dispatch completed. documentId={}", document.getId());
     }
 
     /**
@@ -72,18 +71,15 @@ public class ExtractionMessageService {
      * Returns whether RabbitMQ dispatch completed without a send exception, leaving database updates to the caller.
      */
     public boolean publishExtract(DocumentEntity document) {
-        log.info("Publishing extraction request. documentId={}", document.getId());
+        log.info("Start publishing an extraction request.");
         if (!enabled || !StringUtils.hasText(extractExchange) || !StringUtils.hasText(extractRoutingKey)) {
-            log.info("Extraction request is pending RabbitMQ routing configuration. documentId={}", document.getId());
             return false;
         }
         for (int attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt++) {
             try {
-                log.debug("Creating extraction download URL. documentId={}", document.getId());
                 String url = publicMinioClient.getPresignedObjectUrl(GetPresignedObjectUrlArgs.builder()
                         .method(Method.GET).bucket(bucket).object(document.getObjectKey())
                         .expiry(1, TimeUnit.HOURS).build());
-                log.debug("Extraction download URL created. documentId={}", document.getId());
                 SendDocumentExtract payload = SendDocumentExtract.builder()
                         .id(document.getId())
                         .url(url)
@@ -93,15 +89,11 @@ public class ExtractionMessageService {
                 properties.setContentEncoding(StandardCharsets.UTF_8.name());
                 Message message = new Message(gson.toJson(payload).getBytes(StandardCharsets.UTF_8), properties);
                 rabbitTemplate.send(extractExchange, extractRoutingKey, message);
-                log.info("Extraction request sent. documentId={}, attempt={}", document.getId(), attempt);
             } catch (Exception exception) {
-                log.error("Extraction request send failed. documentId={}, attempt={}, maxAttempts={}",
-                        document.getId(), attempt, MAX_SEND_ATTEMPTS, exception);
                 continue;
             }
             return true;
         }
-        log.error("Extraction request abandoned after three retries. documentId={}", document.getId());
         return false;
     }
 
@@ -110,23 +102,19 @@ public class ExtractionMessageService {
      * Preserves later document states and logs database failures without publishing the request again.
      */
     private void markDocumentDispatchState(DocumentEntity document, DocumentState dispatchState) {
+        log.info("Start updating the dispatch state.");
         UUID documentId = document.getId();
-        log.info("Updating document state after extraction dispatch. documentId={}, state={}", documentId, dispatchState);
         try {
             int updatedDocuments = notifications.recordDispatch(document, dispatchState);
             if (updatedDocuments == 0) {
-                log.info("Document state update skipped: document is missing or no longer uploaded. documentId={}",
-                        documentId);
                 return;
             }
             statusNotifications.notifyCommitted(new DocumentStatusChangedEvent(document.getUploadedById(),
                     new org.involens_be.dto.response.DocumentStatusResponse(documentId, dispatchState,
                             dispatchState == DocumentState.PENDING_FAILURE ? DISPATCH_FAILED_CODE : null,
                             dispatchState == DocumentState.PENDING_FAILURE ? DISPATCH_FAILED_MESSAGE : null)));
-            log.info("Document dispatch state saved. documentId={}, state={}", documentId, dispatchState);
         } catch (RuntimeException exception) {
-            log.error("Document state update after extraction dispatch failed. documentId={}",
-                    documentId, exception);
+            // Keep the dispatch outcome even if its state cannot be saved.
         }
     }
 
@@ -139,20 +127,16 @@ public class ExtractionMessageService {
      * @param deadLetterQueue queue receiving results that cannot be persisted
      */
     public void handleResultDelivery(Message message, String deadLetterQueue) {
-        log.info("Handling extraction result delivery");
+        log.info("Start handling extraction result delivery.");
         String body = new String(message.getBody(), StandardCharsets.UTF_8);
         for (int attempt = 1; attempt <= MAX_RESULT_ATTEMPTS; attempt++) {
             try {
                 receiveResult(body);
-                log.info("Extraction result delivery handled. attempt={}", attempt);
                 return;
             } catch (IllegalArgumentException exception) {
-                log.error("Extraction result is invalid; skipping retries. attempt={}", attempt, exception);
                 moveToDeadLetterQueue(message, deadLetterQueue);
                 return;
             } catch (RuntimeException exception) {
-                log.error("Extraction result handling failed. attempt={}, maxAttempts={}",
-                        attempt, MAX_RESULT_ATTEMPTS, exception);
                 if (attempt == MAX_RESULT_ATTEMPTS) {
                     moveToDeadLetterQueue(message, deadLetterQueue);
                     return;
@@ -164,38 +148,32 @@ public class ExtractionMessageService {
 
     /** Pauses before the next result attempt; an interruption propagates so the delivery is requeued, not lost. */
     private void waitBeforeResultRetry(int attempt) {
+        log.info("Start waiting before a delivery retry.");
         long delay = resultRetryDelaysMillis[attempt - 1];
-        log.info("Waiting before retrying extraction result. nextAttempt={}, delayMillis={}", attempt + 1, delay);
         try {
             Thread.sleep(delay);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-            log.warn("Extraction result retry interrupted; returning delivery to the result queue");
             throw new IllegalStateException("Extraction result retry interrupted", exception);
         }
     }
 
     /** Publishes the original delivery to the dead letter queue; a publish failure propagates to requeue it. */
     private void moveToDeadLetterQueue(Message message, String deadLetterQueue) {
-        log.info("Moving extraction result to dead letter queue. deadLetterQueue={}", deadLetterQueue);
+        log.info("Start moving a result to the dead letter queue.");
         try {
             rabbitTemplate.send("", deadLetterQueue, message);
-            log.error("Extraction result moved to dead letter queue. deadLetterQueue={}", deadLetterQueue);
         } catch (RuntimeException exception) {
-            log.error("Cannot move extraction result to dead letter queue; delivery will be requeued. deadLetterQueue={}",
-                    deadLetterQueue, exception);
             throw exception;
         }
     }
 
     /** Persists the received AI outcome before allowing the queue listener to acknowledge delivery. */
     public void receiveResult(String message) {
-        log.info("Receiving extraction result message");
+        log.info("Start receiving an extraction result.");
         try {
             aiExtractionResultService.saveResult(message);
-            log.info("Extraction result handling completed");
         } catch (RuntimeException exception) {
-            log.error("Extraction result handling failed", exception);
             throw exception;
         }
     }

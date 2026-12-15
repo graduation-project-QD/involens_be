@@ -33,14 +33,13 @@ public class SpendingDashboardController {
     public BaseResponse<SpendingDashboardResponse> report(
             @Valid @ModelAttribute @ParameterObject SpendingDashboardRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
-        log.info("Received personal spending dashboard request. year={}, month={}", request.getYear(), request.getMonth());
+        log.info("Start retrieving the spending dashboard. userId={}, year={}, month={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), request.getYear(), request.getMonth());
         Object userId = jwt.getClaim("userId");
         if (!(userId instanceof Number number)) {
-            log.error("Dashboard token has no numeric userId");
             throw new IllegalStateException("Authenticated token does not contain a valid userId");
         }
         var result = service.report(request, number.longValue());
-        log.info("Returning personal spending dashboard. userId={}", number.longValue());
         return BaseResponse.success(result);
     }
 }

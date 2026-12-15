@@ -1,5 +1,7 @@
 package org.involens_be.dto.request;
 
+import lombok.extern.slf4j.Slf4j;
+
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -13,6 +15,7 @@ import java.util.List;
 /** Filters extracted invoice outcomes using the document processing state. */
 @Getter
 @Setter
+@Slf4j
 public class InvoiceListRequest {
     @io.swagger.v3.oas.annotations.Parameter(hidden = true)
     private String q;
@@ -35,26 +38,17 @@ public class InvoiceListRequest {
     /** Allows open-ended invoice date filters and rejects reversed inclusive date ranges. */
     @AssertTrue(message = "date_from must not be after date_to")
     public boolean isValidDateRange() {
-        var logger = org.slf4j.LoggerFactory.getLogger(InvoiceListRequest.class);
-        logger.debug("Validating invoice date range. from={}, to={}", date_from, date_to);
+        log.info("Start validating the invoice date range.");
         boolean valid = date_from == null || date_to == null || !date_from.isAfter(date_to);
-        if (!valid) {
-            logger.warn("Rejected reversed invoice date range. from={}, to={}", date_from, date_to);
-        }
         return valid;
     }
 
     /** Allows only completed extraction outcomes, or all three when no state is supplied. */
     @AssertTrue(message = "current_state must be EXTRACT_SUCCESS, REVIEW_REQUIRED or EXTRACT_FAILED")
     public boolean isSupportedState() {
-        org.slf4j.LoggerFactory.getLogger(InvoiceListRequest.class)
-                .debug("Validating invoice outcome filter. state={}", current_state);
+        log.info("Start validating the invoice state.");
         boolean supported = current_state == null || current_state == DocumentState.EXTRACT_SUCCESS
                 || current_state == DocumentState.REVIEW_REQUIRED || current_state == DocumentState.EXTRACT_FAILED;
-        if (!supported) {
-            org.slf4j.LoggerFactory.getLogger(InvoiceListRequest.class)
-                    .warn("Unsupported invoice outcome filter. state={}", current_state);
-        }
         return supported;
     }
 }

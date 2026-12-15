@@ -33,7 +33,7 @@ public class JwtService {
      * @return signed JWT access token
      */
     public String generateAccessToken(UserEntity user) {
-        log.info("Generating access token. userId={}", user.getId());
+        log.info("Start generating an access token.");
         Instant issuedAt = Instant.now();
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(issuer)
@@ -46,7 +46,6 @@ public class JwtService {
                 .build();
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
         String token = jwtEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
-        log.info("Access token generated successfully. userId={}", user.getId());
         return token;
     }
 
@@ -56,7 +55,7 @@ public class JwtService {
      * @return token lifetime in seconds
      */
     public long getExpirationSeconds() {
-        log.debug("Returning access token expiration configuration");
+        log.info("Start reading the token lifetime.");
         return expirationSeconds;
     }
 }

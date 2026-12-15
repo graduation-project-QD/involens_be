@@ -49,11 +49,14 @@ public class ExportJobController {
     public ResponseEntity<byte[]> exportCsv(
             @ModelAttribute @ParameterObject ExportPreviewRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start exporting invoices to CSV. userId={}, dateFrom={}, dateTo={}, vendorIds={}, status={}",
+            jwt == null ? null : jwt.getClaims().get("userId"),
+            request.getDateFrom() == null ? null : request.getDateFrom().replaceAll("[\\r\\n]", ""),
+            request.getDateTo() == null ? null : request.getDateTo().replaceAll("[\\r\\n]", ""),
+            request.getVendorIds(), request.getStatus());
         Long userId = readUserId(jwt);
         UserRole role = readRole(jwt);
-        log.info("Received invoice CSV download request. userId={}, role={}", userId, role);
         byte[] csv = exportJobService.exportCsv(request, userId, role);
-        log.info("Returning invoice CSV download. userId={}, bytes={}", userId, csv.length);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"invoices.csv\"")
@@ -76,9 +79,13 @@ public class ExportJobController {
     public ResponseEntity<byte[]> exportExcel(
             @ModelAttribute @ParameterObject ExportPreviewRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start exporting invoices to Excel. userId={}, dateFrom={}, dateTo={}, vendorIds={}, status={}",
+            jwt == null ? null : jwt.getClaims().get("userId"),
+            request.getDateFrom() == null ? null : request.getDateFrom().replaceAll("[\\r\\n]", ""),
+            request.getDateTo() == null ? null : request.getDateTo().replaceAll("[\\r\\n]", ""),
+            request.getVendorIds(), request.getStatus());
         Long userId = readUserId(jwt);
         UserRole role = readRole(jwt);
-        log.info("Received invoice Excel download request. userId={}, role={}", userId, role);
         byte[] workbook = exportJobService.exportExcel(request, userId, role);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
@@ -100,33 +107,35 @@ public class ExportJobController {
     public BaseResponse<ExportPreviewResponse> preview(
             @ModelAttribute @ParameterObject ExportPreviewRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start previewing invoice exports. userId={}, dateFrom={}, dateTo={}, vendorIds={}, status={}",
+            jwt == null ? null : jwt.getClaims().get("userId"),
+            request.getDateFrom() == null ? null : request.getDateFrom().replaceAll("[\\r\\n]", ""),
+            request.getDateTo() == null ? null : request.getDateTo().replaceAll("[\\r\\n]", ""),
+            request.getVendorIds(), request.getStatus());
         Long userId = readUserId(jwt);
         UserRole role = readRole(jwt);
-        log.info("Received export preview request. userId={}, role={}", userId, role);
         var response = exportJobService.preview(request, userId, role);
         return BaseResponse.success(response);
     }
 
     /** Reads the authenticated database user ID embedded in an application-issued JWT. */
     private Long readUserId(Jwt jwt) {
+        log.info("Start reading the caller ID.");
         Object userIdClaim = jwt.getClaim("userId");
         if (userIdClaim instanceof Number number) {
-            log.debug("Authenticated user ID read for export preview. userId={}", number.longValue());
             return number.longValue();
         }
-        log.error("Authenticated token does not contain a numeric userId claim. subject={}", jwt.getSubject());
         throw new IllegalStateException("Authenticated token does not contain a valid userId");
     }
 
     /** Reads the application role embedded in an application-issued JWT. */
     private UserRole readRole(Jwt jwt) {
+        log.info("Start reading the caller role.");
         String roleClaim = jwt.getClaimAsString("role");
         try {
             UserRole role = UserRole.valueOf(roleClaim);
-            log.debug("Authenticated role read for export preview. role={}", role);
             return role;
         } catch (IllegalArgumentException | NullPointerException exception) {
-            log.error("Authenticated token does not contain a valid role claim. subject={}", jwt.getSubject());
             throw new IllegalStateException("Authenticated token does not contain a valid role");
         }
     }

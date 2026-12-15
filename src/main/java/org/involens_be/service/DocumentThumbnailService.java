@@ -40,14 +40,14 @@ public class DocumentThumbnailService {
     /** Connects preview storage and public URL signing to the existing MinIO clients. */
     public DocumentThumbnailService(MinioClient minioClient,
             @Qualifier("publicMinioClient") MinioClient publicMinioClient) {
-        log.debug("Initializing document thumbnail storage and URL signing");
+        log.info("Start initializing thumbnail storage.");
         this.minioClient = minioClient;
         this.publicMinioClient = publicMinioClient;
     }
 
     /** Stores a JPEG preview beside the original; returns null on failure without failing the original upload. */
     public String createAndStore(MultipartFile file, String mimeType, String originalObjectKey) {
-        log.info("Creating document thumbnail. objectKey={}", originalObjectKey);
+        log.info("Start creating and storing a thumbnail.");
         try {
             byte[] thumbnail = createJpeg(file, mimeType);
             String thumbnailKey = originalObjectKey + ".thumbnail.jpg";
@@ -55,18 +55,15 @@ public class DocumentThumbnailService {
                 minioClient.putObject(PutObjectArgs.builder().bucket(bucket).object(thumbnailKey)
                         .stream(input, thumbnail.length, -1).contentType("image/jpeg").build());
             }
-            log.info("Document thumbnail stored. objectKey={}", originalObjectKey);
             return thumbnailKey;
         } catch (Exception exception) {
-            log.warn("Document thumbnail unavailable; preserving original upload. objectKey={}",
-                    originalObjectKey, exception);
             return null;
         }
     }
 
     /** Converts an image or the first PDF page into a proportional, white-background JPEG up to 256 pixels wide. */
     byte[] createJpeg(MultipartFile file, String mimeType) throws IOException {
-        log.debug("Rendering document preview. mimeType={}", mimeType);
+        log.info("Start creating a JPEG thumbnail.");
         BufferedImage source;
         if ("application/pdf".equals(mimeType)) {
             try (var pdf = Loader.loadPDF(file.getBytes())) {
@@ -97,7 +94,7 @@ public class DocumentThumbnailService {
 
     /** Resizes without cropping or upscaling and encodes a JPEG at the approved 80 percent quality. */
     private byte[] encodeJpeg(BufferedImage source) throws IOException {
-        log.debug("Encoding document thumbnail. width={}, height={}", source.getWidth(), source.getHeight());
+        log.info("Start encoding a JPEG image.");
         int width = Math.min(MAX_WIDTH, source.getWidth());
         int height = Math.max(1, (int) Math.round((double) source.getHeight() * width / source.getWidth()));
         var preview = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
@@ -118,7 +115,6 @@ public class DocumentThumbnailService {
             parameters.setCompressionQuality(JPEG_QUALITY);
             writer.write(null, new IIOImage(preview, null, null), parameters);
             output.flush();
-            log.debug("Document thumbnail encoded. width={}, height={}", width, height);
             return bytes.toByteArray();
         } finally {
             writer.dispose();
@@ -128,17 +124,15 @@ public class DocumentThumbnailService {
 
     /** Signs an hour-long preview URL, preserving missing thumbnails and signing failures as null. */
     public String createUrl(String objectKey) {
-        log.debug("Preparing document thumbnail URL. available={}", objectKey != null);
+        log.info("Start creating a thumbnail URL.");
         if (objectKey == null || objectKey.isBlank()) {
             return null;
         }
         try {
             String url = publicMinioClient.getPresignedObjectUrl(GetPresignedObjectUrlArgs.builder()
                     .method(Method.GET).bucket(bucket).object(objectKey).expiry(1, TimeUnit.HOURS).build());
-            log.debug("Document thumbnail URL created");
             return url;
         } catch (Exception exception) {
-            log.warn("Cannot sign document thumbnail URL; returning no preview", exception);
             return null;
         }
     }

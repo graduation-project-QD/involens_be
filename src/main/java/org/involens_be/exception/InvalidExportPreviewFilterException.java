@@ -8,6 +8,6 @@ public class InvalidExportPreviewFilterException extends RuntimeException {
     /** Reports an invalid invoice preview date range before aggregate data is queried. */
     public InvalidExportPreviewFilterException(String message) {
         super(message);
-        log.warn("Export preview validation failed: {}", message);
+        log.info("Start initializing the invalid export preview filter exception.");
     }
 }

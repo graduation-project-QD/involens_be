@@ -30,16 +30,15 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     /** Exposes the native STOMP endpoint only to the frontend origins supplied through configuration. */
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        log.info("Configuring document WebSocket endpoint /ws with allowed origins {}", (Object) allowedOrigins);
+        log.info("Start registering WebSocket endpoints.");
         registry.addEndpoint("/ws").setAllowedOrigins(allowedOrigins);
         registry.setPreserveReceiveOrder(true);
-        log.info("Document WebSocket endpoint configured successfully");
     }
 
     /** Enables private queues in memory and preserves notification order within each connection. */
     @Override
     public void configureMessageBroker(MessageBrokerRegistry registry) {
-        log.info("Configuring document status in-memory broker");
+        log.info("Start configuring the message broker.");
         registry.enableSimpleBroker("/queue");
         registry.setApplicationDestinationPrefixes("/app");
         registry.setUserDestinationPrefix("/user");
@@ -49,19 +48,19 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     /** Installs token and subscription validation before incoming frames reach the broker. */
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
-        log.info("Configuring document WebSocket authorization");
+        log.info("Start securing inbound messages.");
         registration.interceptors(security);
     }
 
     /** Tracks transport lifecycle so token expiry closes the socket and disconnects release timers. */
     @Override
     public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
-        log.info("Configuring document WebSocket connection lifecycle");
+        log.info("Start configuring WebSocket transport.");
         registration.addDecoratorFactory(handler -> new WebSocketHandlerDecorator(handler) {
             /** Registers the opened transport before accepting its STOMP authentication. */
             @Override
             public void afterConnectionEstablished(WebSocketSession session) throws Exception {
-                log.debug("Document WebSocket connected. sessionId={}", session.getId());
+                log.info("Start tracking a connected session.");
                 sessions.opened(session);
                 try {
                     super.afterConnectionEstablished(session);
@@ -74,7 +73,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
             /** Removes the closed connection from authorized document notification recipients. */
             @Override
             public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
-                log.debug("Document WebSocket disconnected. sessionId={}", session.getId());
+                log.info("Start removing a closed session.");
                 sessions.closed(session.getId());
                 super.afterConnectionClosed(session, status);
             }

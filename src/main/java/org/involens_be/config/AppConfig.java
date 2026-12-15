@@ -35,12 +35,11 @@ public class AppConfig {
             @Value("${app.minio.endpoint}") String endpoint,
             @Value("${app.minio.access-key}") String accessKey,
             @Value("${app.minio.secret-key}") String secretKey) {
-        log.info("Configuring MinIO client. endpoint={}", endpoint);
+        log.info("Start creating the storage client.");
         MinioClient client = MinioClient.builder()
                 .endpoint(endpoint)
                 .credentials(accessKey, secretKey)
                 .build();
-        log.info("MinIO client configured successfully. endpoint={}", endpoint);
         return client;
     }
 
@@ -51,10 +50,9 @@ public class AppConfig {
             @Value("${app.minio.access-key}") String accessKey,
             @Value("${app.minio.secret-key}") String secretKey,
             @Value("${app.minio.region}") String region) {
-        log.info("Configuring browser-accessible MinIO signing client. endpoint={}, region={}", endpoint, region);
+        log.info("Start creating the public storage client.");
         MinioClient client = MinioClient.builder().endpoint(endpoint).credentials(accessKey, secretKey)
                 .region(region).build();
-        log.info("Browser-accessible MinIO signing client configured");
         return client;
     }
 
@@ -65,15 +63,19 @@ public class AppConfig {
      */
     @Bean
     public Gson gson() {
-        log.info("Configuring Gson serializer");
+        log.info("Start configuring JSON serialization.");
         ExclusionStrategy strategy = new ExclusionStrategy() {
+            /** Checks field exclusion. */
             @Override
             public boolean shouldSkipField(FieldAttributes field) {
+                log.info("Start checking field exclusion.");
                 return false;
             }
 
+            /** Checks class exclusion. */
             @Override
             public boolean shouldSkipClass(Class<?> clazz) {
+                log.info("Start checking class exclusion.");
                 return false;
             }
         };
@@ -83,7 +85,6 @@ public class AppConfig {
                 .registerTypeAdapter(LocalDate.class, new LocalDateTypeAdapter())
                 .registerTypeAdapter(LocalDateTime.class, new LocalDateTimeTypeAdapter())
                 .registerTypeAdapter(OffsetDateTime.class, new OffsetDateTimeTypeAdapter()).create();
-        log.info("Gson serializer configured successfully");
         return gson;
     }
 }

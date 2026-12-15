@@ -1,5 +1,7 @@
 package org.involens_be.service;
 
+import lombok.extern.slf4j.Slf4j;
+
 import lombok.RequiredArgsConstructor;
 import org.involens_be.exception.EmailAlreadyExistsException;
 import org.involens_be.entity.RegistrationOtpEntity;
@@ -18,6 +20,7 @@ import static org.involens_be.exception.PasswordRecoveryException.Reason.*;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class RegistrationOtpService {
     private static final int OTP_LIFETIME_SECONDS = 300;
     private static final int RESEND_DELAY_SECONDS = 60;
@@ -31,6 +34,7 @@ public class RegistrationOtpService {
     /** Sends a fresh challenge for a new email, preserving the previous challenge when SMTP fails. */
     @Transactional
     public void requestOtp(String email) {
+        log.info("Start requesting a registration code.");
         email = email.trim().toLowerCase(Locale.ROOT);
         otpRepository.lockEmail(email);
         if (userRepository.existsByEmailIgnoreCase(email)) {
@@ -63,6 +67,7 @@ public class RegistrationOtpService {
 
     /** Verifies and consumes the email challenge in the account creation transaction. */
     public void consume(String email, String otp) {
+        log.info("Start consuming a registration code.");
         String key = email.trim().toLowerCase(Locale.ROOT);
         otpRepository.lockEmail(key);
         RegistrationOtpEntity challenge = otpRepository.findById(key).orElseThrow(this::invalidOtp);
@@ -78,6 +83,7 @@ public class RegistrationOtpService {
 
     /** Generates six unpredictable digits different from the previous challenge so resend invalidates its code. */
     private String generateOtp(RegistrationOtpEntity previous) {
+        log.info("Start generating a registration code.");
         String otp;
         do {
             otp = String.format(Locale.ROOT, "%06d", random.nextInt(1_000_000));
@@ -87,6 +93,7 @@ public class RegistrationOtpService {
 
     /** Uses one safe explanation for missing, incorrect, expired, exhausted or already consumed OTPs. */
     private PasswordRecoveryException invalidOtp() {
+        log.info("Start building a registration code error.");
         return new PasswordRecoveryException(INVALID_OTP, "OTP is invalid or expired");
     }
 }

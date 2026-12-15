@@ -86,12 +86,10 @@ public class DocumentUploadService {
      */
     @Transactional(noRollbackFor = DocumentRetryException.class)
     public DocumentUploadItemResponse retryExtraction(UUID documentId, Long userId, UserRole role) {
-        log.info("Starting document extraction retry. documentId={}, userId={}, role={}", documentId, userId, role);
+        log.info("Start retrying document extraction.");
         DocumentEntity document = documentRepository.findVisibleDocumentForUpdate(
                         documentId, userId, role == UserRole.MANAGER)
                 .orElseThrow(() -> {
-                    log.warn("Document extraction retry rejected: active document is not visible. documentId={}, userId={}",
-                            documentId, userId);
                     return new DocumentNotFoundException();
                 });
         validateRetryDocument(document);
@@ -107,43 +105,32 @@ public class DocumentUploadService {
             if (TransactionSynchronizationManager.isActualTransactionActive()) {
                 TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             }
-            log.error("Extraction retry state could not be saved. documentId={}, state={}",
-                    documentId, dispatchState, exception);
             throw new DocumentRetryException(DocumentRetryException.Reason.PERSISTENCE_FAILED,
                     "Không thể lưu trạng thái tài liệu sau khi gửi yêu cầu sang AI.", exception);
         }
         notifications.recordOutcome(document);
         statusNotifications.afterCommit(document, previousState);
         if (!published) {
-            log.warn("Document extraction retry failed; pending failure state saved. documentId={}", documentId);
             throw new DocumentRetryException(DocumentRetryException.Reason.DISPATCH_FAILED,
                     "Không thể gửi lại tài liệu sang AI. Vui lòng kiểm tra RabbitMQ và thử lại.");
         }
         DocumentUploadItemResponse response = documentMapper.toUploadItemResponse(document);
-        log.info("Document extraction retry published and processing state saved. documentId={}, userId={}",
-                documentId, userId);
         return response;
     }
 
     /** Rejects extraction retries unless the document is waiting or failed and has a successfully stored file. */
     private void validateRetryDocument(DocumentEntity document) {
-        log.debug("Validating document extraction retry. documentId={}, state={}, uploadStatus={}",
-                document.getId(), document.getCurrentState(), document.getUploadStatus());
+        log.info("Start validating a retry request.");
         if (document.getCurrentState() != DocumentState.UPLOADED
                 && document.getCurrentState() != DocumentState.EXTRACT_FAILED
                 && document.getCurrentState() != DocumentState.PENDING_FAILURE) {
-            log.warn("Document extraction retry rejected for its processing state. documentId={}, state={}",
-                    document.getId(), document.getCurrentState());
             throw new DocumentRetryException(DocumentRetryException.Reason.NOT_ALLOWED,
                     "Chỉ được gửi lại tài liệu ở trạng thái UPLOADED, EXTRACT_FAILED hoặc PENDING_FAILURE.");
         }
         if (document.getUploadStatus() != UploadStatus.UPLOADED || !StringUtils.hasText(document.getObjectKey())) {
-            log.warn("Document extraction retry rejected because stored file metadata is unavailable. documentId={}, uploadStatus={}",
-                    document.getId(), document.getUploadStatus());
             throw new DocumentRetryException(DocumentRetryException.Reason.NOT_ALLOWED,
                     "Tài liệu chưa được tải lên thành công hoặc không có objectKey.");
         }
-        log.debug("Document extraction retry validated. documentId={}", document.getId());
     }
 
     /**
@@ -156,7 +143,7 @@ public class DocumentUploadService {
      */
     @Transactional(propagation = Propagation.NEVER)
     public DocumentUploadResponse uploadDocuments(List<MultipartFile> files, Long uploadedById) {
-        log.info("Starting document batch upload. uploadedById={}, fileCount={}", uploadedById, files.size());
+        log.info("Start uploading documents.");
         List<DocumentEntity> documents = new ArrayList<>();
         List<String> uploadedKeys = new ArrayList<>();
         List<String> duplicateKeys = new ArrayList<>();
@@ -173,7 +160,6 @@ public class DocumentUploadService {
                 String checksum = calculateChecksum(file);
                 document.setChecksumSha256(checksum);
                 if (!checksums.add(checksum)) {
-                    log.warn("Rejecting duplicate within upload batch. owner={}", uploadedById);
                     markFailedDocument(document, DUPLICATE_FILE_CODE, DUPLICATE_FILE_MESSAGE);
                     continue;
                 }
@@ -191,17 +177,15 @@ public class DocumentUploadService {
                     /** Prevents cleanup of potentially committed objects if commit or a callback fails. */
                     @Override
                     public void afterCompletion(int completion) {
+                        log.info("Start handling upload transaction completion.");
                         outcome.set(completion);
-                        log.debug("Upload transaction completed. owner={}, status={}", uploadedById, completion);
                     }
                 });
                 outcome.set(TransactionSynchronization.STATUS_UNKNOWN);
                 return persistBatch(documents, uploadedById, checksums, duplicateKeys);
             });
         } catch (Exception exception) {
-            log.error("Document batch failed. owner={}, status={}", uploadedById, outcome.get(), exception);
             if (outcome.get() != TransactionSynchronization.STATUS_ROLLED_BACK) {
-                log.error("Preserving objects because rollback was not confirmed. owner={}", uploadedById);
                 throw new IllegalStateException("Upload transaction did not report rollback", exception);
             }
             removeUploadedObjects(uploadedKeys);
@@ -219,20 +203,18 @@ public class DocumentUploadService {
         }
         documents.stream().filter(document -> document.getUploadStatus() == UploadStatus.UPLOADED)
                 .forEach(extractionMessageService::sendExtract);
-        log.info("Document batch committed and dispatch completed. owner={}, count={}", uploadedById, documents.size());
         return response;
     }
 
     /** Locks checksums in stable order and saves outcomes, collecting only this request's redundant keys. */
     private DocumentUploadResponse persistBatch(List<DocumentEntity> documents, Long owner,
                                                 Set<String> checksums, List<String> duplicateKeys) {
-        log.debug("Persisting document batch. owner={}, count={}", owner, documents.size());
+        log.info("Start saving an upload batch.");
         checksums.stream().sorted().forEach(checksum -> documentRepository.acquireChecksumLock(owner, checksum));
         for (DocumentEntity document : documents) {
             if (document.getUploadStatus() == UploadStatus.UPLOADED && documentRepository
                     .existsByUploadedByIdAndChecksumSha256AndStatusAndUploadStatus(
                             owner, document.getChecksumSha256(), CommonStatus.ACTIVE, UploadStatus.UPLOADED)) {
-                log.warn("Rejecting previously uploaded content. owner={}", owner);
                 duplicateKeys.add(document.getObjectKey());
                 if (document.getThumbnailObjectKey() != null) {
                     duplicateKeys.add(document.getThumbnailObjectKey());
@@ -244,7 +226,6 @@ public class DocumentUploadService {
         }
         List<DocumentEntity> saved = documentRepository.saveAllAndFlush(documents);
         saved.forEach(notifications::recordOutcome);
-        log.debug("Document batch flushed. owner={}, count={}", owner, saved.size());
         return DocumentUploadResponse.builder()
                 .items(saved.stream().map(documentMapper::toUploadItemResponse).toList())
                 .build();
@@ -252,14 +233,13 @@ public class DocumentUploadService {
 
     /** Reports a failed batch outside the upload transaction without masking the original failure. */
     private void recordUploadRollback(List<MultipartFile> files, Long owner) {
-        log.debug("Recording failed upload. owner={}, count={}", owner, files.size());
+        log.info("Start recording an upload rollback.");
         try {
             Map<UUID, String> failedFiles = new java.util.LinkedHashMap<>();
             files.forEach(file -> failedFiles.put(UUID.randomUUID(), normalizeFilename(file.getOriginalFilename())));
             notifications.recordUploadRollback(owner, failedFiles);
-            log.debug("Failed upload recorded. owner={}", owner);
         } catch (RuntimeException exception) {
-            log.error("Cannot persist failed upload notification. owner={}", owner, exception);
+            // Keep the original upload failure if rollback notification fails.
         }
     }
 
@@ -272,8 +252,7 @@ public class DocumentUploadService {
      * @return document ready either for object storage or direct failed-record persistence
      */
     private DocumentEntity createDocument(MultipartFile file, Long uploadedById) {
-        log.debug("Preparing document upload metadata. uploadedById={}, filename={}",
-                uploadedById, file.getOriginalFilename());
+        log.info("Start creating a document.");
         String originalFilename = normalizeFilename(file.getOriginalFilename());
         DocumentEntity.DocumentEntityBuilder builder = DocumentEntity.builder()
                 .originalFilename(originalFilename)
@@ -283,21 +262,15 @@ public class DocumentUploadService {
                 .uploadedById(uploadedById);
 
         if (file.isEmpty()) {
-            log.warn("Document validation failed because the file is empty. filename={}", originalFilename);
             return failedDocument(builder, EMPTY_FILE_CODE, "Tệp tải lên không được để trống");
         }
         if (file.getSize() > DataSize.parse(maxFileSize).toBytes()) {
-            log.warn("Document validation failed because the file exceeds the configured limit. filename={}, fileSize={}, limit={}",
-                    originalFilename, file.getSize(), maxFileSize);
             return failedDocument(builder, FILE_TOO_LARGE_CODE, SUPPORTED_FILES_MESSAGE.formatted(maxFileSize));
         }
         if (!isSupported(originalFilename, file.getContentType())) {
-            log.warn("Document validation failed because the format is unsupported. filename={}, mimeType={}",
-                    originalFilename, file.getContentType());
             return failedDocument(builder, UNSUPPORTED_FORMAT_CODE, SUPPORTED_FILES_MESSAGE.formatted(maxFileSize));
         }
 
-        log.debug("Document passed upload validation. filename={}", originalFilename);
         return builder
                 .uploadStatus(UploadStatus.UPLOADING)
                 .currentState(DocumentState.UPLOADED)
@@ -312,9 +285,8 @@ public class DocumentUploadService {
      * @throws Exception when reading or storing the file fails
      */
     private void storeFile(MultipartFile file, DocumentEntity document) throws Exception {
+        log.info("Start storing an uploaded file.");
         String objectKey = buildObjectKey(document.getOriginalFilename());
-        log.info("Uploading document to object storage. objectKey={}, filename={}",
-                objectKey, document.getOriginalFilename());
         try (InputStream input = file.getInputStream()) {
             minioClient.putObject(PutObjectArgs.builder()
                     .bucket(bucket)
@@ -325,7 +297,6 @@ public class DocumentUploadService {
         }
         document.setObjectKey(objectKey);
         document.setUploadStatus(UploadStatus.UPLOADED);
-        log.info("Document uploaded to object storage successfully. objectKey={}", objectKey);
     }
 
     /**
@@ -336,13 +307,12 @@ public class DocumentUploadService {
      * @throws Exception when the file cannot be read or SHA-256 is unavailable
      */
     private String calculateChecksum(MultipartFile file) throws Exception {
-        log.debug("Calculating document checksum. filename={}", file.getOriginalFilename());
+        log.info("Start calculating a file checksum.");
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream input = new DigestInputStream(file.getInputStream(), digest)) {
             input.transferTo(OutputStream.nullOutputStream());
         }
         String checksum = HexFormat.of().formatHex(digest.digest());
-        log.debug("Document checksum calculated. filename={}, checksum={}", file.getOriginalFilename(), checksum);
         return checksum;
     }
 
@@ -352,14 +322,12 @@ public class DocumentUploadService {
      * @param objectKeys object keys successfully written before the batch failed
      */
     private void removeUploadedObjects(List<String> objectKeys) {
+        log.info("Start removing uploaded objects.");
         for (String objectKey : objectKeys) {
             try {
-                log.info("Removing uploaded object during batch compensation. objectKey={}", objectKey);
                 minioClient.removeObject(RemoveObjectArgs.builder().bucket(bucket).object(objectKey).build());
-                log.info("Uploaded object removed during batch compensation. objectKey={}", objectKey);
             } catch (Exception cleanupException) {
-                log.error("Failed to remove object during batch compensation. objectKey={}",
-                        objectKey, cleanupException);
+                // Continue removing the remaining uploaded objects.
             }
         }
     }
@@ -376,7 +344,7 @@ public class DocumentUploadService {
             DocumentEntity.DocumentEntityBuilder builder,
             String errorCode,
             String errorMessage) {
-        log.debug("Preparing failed document metadata. errorCode={}", errorCode);
+        log.info("Start building a failed document record.");
         return builder
                 .uploadStatus(UploadStatus.FAILED)
                 .currentState(DocumentState.UPLOADED_FAILED)
@@ -393,14 +361,11 @@ public class DocumentUploadService {
      * @param errorMessage client-facing validation explanation
      */
     private void markFailedDocument(DocumentEntity document, String errorCode, String errorMessage) {
-        log.debug("Marking document upload as failed. filename={}, errorCode={}",
-                document.getOriginalFilename(), errorCode);
+        log.info("Start marking a document as failed.");
         document.setUploadStatus(UploadStatus.FAILED);
         document.setCurrentState(DocumentState.UPLOADED_FAILED);
         document.setErrorCode(errorCode);
         document.setErrorMessage(errorMessage);
-        log.debug("Document upload marked as failed. filename={}, errorCode={}",
-                document.getOriginalFilename(), errorCode);
     }
 
     /**
@@ -411,16 +376,14 @@ public class DocumentUploadService {
      * @return true when the extension and MIME type are supported together
      */
     private boolean isSupported(String filename, String contentType) {
-        log.debug("Checking document format. filename={}, mimeType={}", filename, contentType);
+        log.info("Start checking file support.");
         int extensionSeparator = filename.lastIndexOf('.');
         if (extensionSeparator < 0 || extensionSeparator == filename.length() - 1 || contentType == null) {
-            log.debug("Document format cannot be identified. filename={}, mimeType={}", filename, contentType);
             return false;
         }
         String extension = filename.substring(extensionSeparator + 1).toLowerCase(Locale.ROOT);
         Set<String> mimeTypes = SUPPORTED_TYPES.get(extension);
         boolean supported = mimeTypes != null && mimeTypes.contains(normalizeMimeType(contentType));
-        log.debug("Document format checked. filename={}, supported={}", filename, supported);
         return supported;
     }
 
@@ -431,7 +394,7 @@ public class DocumentUploadService {
      * @return normalized filename used in persistence and responses
      */
     private String normalizeFilename(String originalFilename) {
-        log.debug("Normalizing submitted document filename. filename={}", originalFilename);
+        log.info("Start normalizing a filename.");
         if (originalFilename == null || originalFilename.isBlank()) {
             return "unnamed";
         }
@@ -445,7 +408,7 @@ public class DocumentUploadService {
      * @return normalized MIME type or application/octet-stream when absent
      */
     private String normalizeMimeType(String contentType) {
-        log.debug("Normalizing document MIME type. mimeType={}", contentType);
+        log.info("Start normalizing a media type.");
         return contentType == null || contentType.isBlank()
                 ? "application/octet-stream"
                 : contentType.toLowerCase(Locale.ROOT);
@@ -458,7 +421,7 @@ public class DocumentUploadService {
      * @return object key namespaced by UTC year and month
      */
     private String buildObjectKey(String filename) {
-        log.debug("Creating document storage key. filename={}", filename);
+        log.info("Start building an object key.");
         int extensionSeparator = filename.lastIndexOf('.');
         String extension = filename.substring(extensionSeparator).toLowerCase(Locale.ROOT);
         OffsetDateTime now = OffsetDateTime.now(Clock.systemUTC());

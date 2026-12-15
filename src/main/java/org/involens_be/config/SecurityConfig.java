@@ -45,7 +45,7 @@ public class SecurityConfig {
      */
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-        log.info("Configuring stateless JWT security filter chain");
+        log.info("Start configuring API security.");
         http
                 .cors(Customizer.withDefaults())
                 .csrf(csrf -> csrf.disable())
@@ -69,7 +69,6 @@ public class SecurityConfig {
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()));
         SecurityFilterChain filterChain = http.build();
-        log.info("Stateless JWT security filter chain configured successfully");
         return filterChain;
     }
 
@@ -81,7 +80,7 @@ public class SecurityConfig {
      */
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
-        log.info("Configuring CORS for frontend origins {}", allowedOrigins);
+        log.info("Start configuring cross-origin access.");
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(allowedOrigins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
@@ -90,7 +89,6 @@ public class SecurityConfig {
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);
-        log.info("Frontend CORS configured successfully without cookie credentials");
         return source;
     }
 
@@ -101,7 +99,7 @@ public class SecurityConfig {
      */
     @Bean
     public PasswordEncoder passwordEncoder() {
-        log.info("Configuring BCrypt password encoder");
+        log.info("Start creating the password encoder.");
         return new BCryptPasswordEncoder();
     }
 
@@ -113,7 +111,7 @@ public class SecurityConfig {
      */
     @Bean
     public JwtEncoder jwtEncoder(@Value("${app.jwt.secret}") String secret) {
-        log.info("Configuring JWT encoder");
+        log.info("Start creating the JWT encoder.");
         return NimbusJwtEncoder.withSecretKey(createSecretKey(secret))
                 .algorithm(MacAlgorithm.HS256)
                 .build();
@@ -130,14 +128,13 @@ public class SecurityConfig {
             @Value("${app.jwt.secret}") String secret,
             @Value("${app.jwt.issuer}") String issuer,
             AccountTokenValidator accountTokenValidator) {
-        log.info("Configuring JWT decoder");
+        log.info("Start creating the JWT decoder.");
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(createSecretKey(secret))
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
         OAuth2TokenValidator<Jwt> validator = JwtValidators.createDefaultWithIssuer(issuer);
         decoder.setJwtValidator(new org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator<>(
                 validator, accountTokenValidator));
-        log.info("JWT decoder configured successfully with issuer validation");
         return decoder;
     }
 
@@ -148,12 +145,11 @@ public class SecurityConfig {
      * @return HMAC SHA-256 secret key
      */
     private SecretKey createSecretKey(String secret) {
+        log.info("Start building the signing key.");
         byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < MINIMUM_SECRET_BYTES) {
-            log.error("JWT secret configuration is shorter than {} bytes", MINIMUM_SECRET_BYTES);
             throw new IllegalStateException("JWT_SECRET must contain at least 32 bytes");
         }
-        log.debug("JWT secret configuration validated successfully");
         return new SecretKeySpec(keyBytes, "HmacSHA256");
     }
 }

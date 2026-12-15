@@ -19,7 +19,7 @@ public class AccountTokenValidator implements OAuth2TokenValidator<Jwt> {
     /** Rejects revoked tokens and tokens for missing, inactive, or changed accounts on every authenticated request. */
     @Override
     public OAuth2TokenValidatorResult validate(Jwt jwt) {
-        log.debug("Validating account token. subject={}", jwt.getSubject());
+        log.info("Start validating the account token.");
         try {
             Object idClaim = jwt.getClaim("userId");
             Object versionClaim = jwt.getClaim("tokenVersion");
@@ -31,14 +31,12 @@ public class AccountTokenValidator implements OAuth2TokenValidator<Jwt> {
                             && user.getTokenVersion() == version.longValue()
                             && user.getEmail().equals(jwt.getSubject())
                             && user.getRole().name().equals(jwt.getClaimAsString("role"))) {
-                        log.debug("Account token accepted. userId={}", user.getId());
                         return OAuth2TokenValidatorResult.success();
                     }
                 }
             }
-            log.warn("Account token rejected: revoked or account unavailable. subject={}", jwt.getSubject());
         } catch (RuntimeException exception) {
-            log.error("Account token validation failed. subject={}", jwt.getSubject(), exception);
+            // Reject the token if account verification fails.
         }
         return OAuth2TokenValidatorResult.failure(
                 new OAuth2Error("invalid_token", "Account token is no longer valid", null));

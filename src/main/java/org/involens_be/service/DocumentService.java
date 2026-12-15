@@ -84,23 +84,19 @@ public class DocumentService {
     /** Validates all distinct documents before deactivating them in one transaction, preserving associated data. */
     @Transactional
     public void deactivateDocuments(List<UUID> documentIds, Long userId, UserRole role) {
-        log.info("Starting document deactivation. count={}, userId={}", documentIds.size(), userId);
+        log.info("Start deactivating documents.");
         try {
             var documents = new ArrayList<DocumentEntity>();
             for (UUID documentId : new java.util.LinkedHashSet<>(documentIds)) {
                 documents.add(findVisibleDocument(documentId, userId, role));
             }
-            log.debug("All documents authorized for deactivation. count={}, userId={}", documents.size(), userId);
             for (DocumentEntity document : documents) {
                 document.setStatus(CommonStatus.INACTIVE);
                 documentRepository.save(document);
             }
-            log.info("Document deactivation completed. count={}, userId={}", documents.size(), userId);
         } catch (DocumentNotFoundException exception) {
-            log.warn("Document deactivation rejected: an active document is not visible. userId={}", userId);
             throw exception;
         } catch (RuntimeException exception) {
-            log.error("Document deactivation failed. userId={}", userId, exception);
             throw exception;
         }
     }
@@ -108,7 +104,7 @@ public class DocumentService {
     /** Returns all-time state totals and seven Vietnam calendar days of uploads within the user's scope. */
     @Transactional(readOnly = true)
     public DocumentSummaryResponse getSummary(Long ownerId, UserRole role) {
-        log.info("Loading document dashboard summary. ownerId={}, role={}", ownerId, role);
+        log.info("Start summarizing documents.");
         var counts = new EnumMap<DocumentState, Long>(DocumentState.class);
         for (Object[] row : documentRepository.countByState(CommonStatus.ACTIVE, role == UserRole.MANAGER, ownerId)) {
             counts.put((DocumentState) row[0], ((Number) row[1]).longValue());
@@ -138,8 +134,7 @@ public class DocumentService {
     /** Returns a filtered page of active documents belonging only to the authenticated uploader. */
     @Transactional(readOnly = true)
     public DocumentListResponse listDocuments(DocumentListRequest request, Long ownerId, UserRole role) {
-        log.info("Listing active documents. ownerId={}, role={}, page={}, pageSize={}",
-                ownerId, role, request.getPage(), request.getPage_size());
+        log.info("Start listing documents.");
         validateFilters(request);
         var page = documentRepository.findAll(filters(request, ownerId, role),
                 PageRequest.of(request.getPage() - 1, request.getPage_size(),
@@ -156,7 +151,7 @@ public class DocumentService {
     /** Loads detail only when the requested document is active and belongs to the authenticated uploader. */
     @Transactional(readOnly = true)
     public DocumentDetailResponse getDocument(UUID documentId, Long ownerId, UserRole role) {
-        log.info("Loading document detail. ownerId={}, role={}, documentId={}", ownerId, role, documentId);
+        log.info("Start retrieving a document.");
         DocumentEntity document = findVisibleDocument(documentId, ownerId, role);
         String uploaderName = userRepository.findById(document.getUploadedById())
                 .map(UserEntity::getFullName).orElse(null);
@@ -166,20 +161,17 @@ public class DocumentService {
 
     /** Signs an hour-long browser GET URL for a stored image or PDF, preserving absent files as null. */
     private String createFileUrl(DocumentEntity document) {
-        log.debug("Preparing document file URL. documentId={}", document.getId());
+        log.info("Start creating a file URL.");
         if (document.getUploadStatus() != UploadStatus.UPLOADED
                 || document.getObjectKey() == null || document.getObjectKey().isBlank()) {
-            log.debug("Document has no successfully stored file. documentId={}", document.getId());
             return null;
         }
         try {
             String url = publicMinioClient.getPresignedObjectUrl(io.minio.GetPresignedObjectUrlArgs.builder()
                     .method(io.minio.http.Method.GET).bucket(bucket).object(document.getObjectKey())
                     .expiry(1, java.util.concurrent.TimeUnit.HOURS).build());
-            log.debug("Document file URL created. documentId={}", document.getId());
             return url;
         } catch (Exception exception) {
-            log.error("Document file URL creation failed. documentId={}", document.getId(), exception);
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR,
                     "Không thể tạo đường dẫn tài liệu. Vui lòng thử lại.", exception);
@@ -190,11 +182,10 @@ public class DocumentService {
     @Transactional(readOnly = true)
     public org.involens_be.dto.response.ExtractionResultResponse getExtractionResult(
             UUID documentId, Long ownerId, UserRole role) {
-        log.info("Loading document extraction result. ownerId={}, role={}, documentId={}", ownerId, role, documentId);
+        log.info("Start retrieving extraction results.");
         findVisibleDocument(documentId, ownerId, role);
         var extractionResult = extractionResultRepository.findByDocumentId(documentId)
                 .orElseThrow(() -> {
-                    log.warn("Extraction result not found. ownerId={}, documentId={}", ownerId, documentId);
                     return new ExtractionResultNotFoundException();
                 });
         var invoice = invoiceRepository.findByExtractionResultId(extractionResult.getId()).orElse(null);
@@ -210,16 +201,14 @@ public class DocumentService {
     @Transactional
     public UpdateExtractionResultResponse updateExtractionResult(
             UUID documentId, UpdateInvoiceExtractionRequest request, Long reviewerId, UserRole role) {
-        log.info("Updating extracted invoice. documentId={}, reviewerId={}, role={}", documentId, reviewerId, role);
+        log.info("Start updating extraction results.");
         if (request == null) {
-            log.warn("Extracted invoice update rejected because the JSON body is null. documentId={}", documentId);
             throw new InvalidInvoiceUpdateException("Request body must be a JSON object");
         }
 
         DocumentEntity document = findVisibleDocument(documentId, reviewerId, role);
         ExtractionResultEntity extractionResult = extractionResultRepository.findByDocumentId(documentId)
                 .orElseThrow(() -> {
-                    log.warn("Extraction result not found for invoice update. documentId={}", documentId);
                     return new ExtractionResultNotFoundException();
                 });
         InvoiceEntity invoice = invoiceRepository.findByExtractionResultId(extractionResult.getId())
@@ -244,7 +233,6 @@ public class DocumentService {
         });
 
         if (replacementItems != null) {
-            log.info("Replacing reviewed invoice items. invoiceId={}, count={}", savedInvoice.getId(), replacementItems.size());
             invoiceItemRepository.deleteAllByInvoiceId(savedInvoice.getId());
             replacementItems.forEach(item -> item.setInvoiceId(savedInvoice.getId()));
             invoiceItemRepository.saveAll(replacementItems);
@@ -259,52 +247,44 @@ public class DocumentService {
                 .extractionResult(documentMapper.toExtractionResultResponse(extractionResult, savedInvoice, items))
                 .invoice(documentMapper.toInvoiceResponse(savedInvoice, items))
                 .build();
-        log.info("Extracted invoice updated successfully. documentId={}, invoiceId={}, completedTasks={}",
-                documentId, savedInvoice.getId(), reviewTasks.size());
         return response;
     }
 
     /** Requires the version displayed to the reviewer before changing an existing invoice. */
     private void validateInvoiceVersion(InvoiceEntity invoice, Long requestedVersion) {
-        log.debug("Validating invoice edit version. invoiceId={}, requestedVersion={}", invoice.getId(), requestedVersion);
+        log.info("Start validating the invoice version.");
         if ((requestedVersion != null && requestedVersion < 0)
                 || (invoice.getId() != null && requestedVersion == null)) {
-            log.warn("Invoice update rejected because its version is missing or negative. invoiceId={}", invoice.getId());
             throw new InvalidInvoiceUpdateException("version must be a non-negative integer and is required for an existing invoice");
         }
         if (invoice.getId() != null && !requestedVersion.equals(invoice.getVersion())) {
             throw new InvoiceConflictException("Hóa đơn đã được người khác chỉnh sửa");
         }
-        log.debug("Invoice edit version validated. invoiceId={}", invoice.getId());
     }
 
     /** Flushes invoice corrections to detect concurrent writes and return the new persisted version. */
     private InvoiceEntity saveReviewedInvoice(InvoiceEntity invoice) {
-        log.debug("Saving reviewed invoice with optimistic locking. invoiceId={}", invoice.getId());
+        log.info("Start saving a reviewed invoice.");
         try {
             InvoiceEntity savedInvoice = invoiceRepository.saveAndFlush(invoice);
-            log.info("Reviewed invoice saved. invoiceId={}, version={}", savedInvoice.getId(), savedInvoice.getVersion());
             return savedInvoice;
         } catch (OptimisticLockingFailureException | OptimisticLockException exception) {
-            log.warn("Concurrent invoice write detected. invoiceId={}", invoice.getId(), exception);
             throw new InvoiceConflictException("Hóa đơn đã được người khác chỉnh sửa");
         }
     }
 
     /** Loads persisted invoice lines for GET and PATCH responses without imposing an order. */
     private List<InvoiceItemResponse> loadInvoiceItems(UUID invoiceId) {
-        log.debug("Loading invoice items. invoiceId={}", invoiceId);
+        log.info("Start loading invoice items.");
         var items = invoiceItemRepository.findAllByInvoiceId(invoiceId).stream()
                 .map(documentMapper::toInvoiceItemResponse).toList();
-        log.debug("Invoice items loaded. invoiceId={}, count={}", invoiceId, items.size());
         return items;
     }
 
     /** Validates replacement lines, including returns with negative quantities or totals and unavailable optional values. */
     private List<InvoiceItemEntity> validateInvoiceItems(UpdateInvoiceExtractionRequest request) {
-        log.debug("Validating reviewed invoice items");
+        log.info("Start validating invoice items.");
         if (request.getItems() == null) {
-            log.warn("Invoice items replacement rejected because the list is null");
             throw new InvalidInvoiceUpdateException("items must be an array");
         }
         var items = new ArrayList<InvoiceItemEntity>();
@@ -312,21 +292,18 @@ public class DocumentService {
             if (item == null || item.getItemName() == null || item.getItemName().isBlank()
                     || (item.getQuantity() != null && (!Float.isFinite(item.getQuantity()) || item.getQuantity() == 0))
                     || item.getLineTotal() == null) {
-                log.warn("Invoice items replacement rejected. index={}", items.size());
                 throw new InvalidInvoiceUpdateException("Each item requires non-blank item_name and non-null line_total; when provided, quantity must be finite and non-zero");
             }
             items.add(InvoiceItemEntity.builder().itemName(item.getItemName()).quantity(item.getQuantity())
                     .unitPrice(item.getUnitPrice()).lineTotal(item.getLineTotal()).build());
         }
-        log.debug("Reviewed invoice items validated. count={}", items.size());
         return items;
     }
 
     /** Creates an invoice shell after validating every database-required field in the PATCH request. */
     private InvoiceEntity createInvoice(
             UUID documentId, UUID extractionResultId, UpdateInvoiceExtractionRequest request) {
-        log.info("Creating missing invoice during extraction review. documentId={}, extractionResultId={}",
-                documentId, extractionResultId);
+        log.info("Start creating an invoice.");
         InvoiceEntity invoice = InvoiceEntity.builder()
                 .documentId(documentId)
                 .extractionResultId(extractionResultId)
@@ -338,13 +315,12 @@ public class DocumentService {
                 .sellerAddress(readOptionalText(request.getSellerAddress(), "sellerAddress"))
                 .taxCode(readOptionalText(request.getTaxCode(), "taxCode"))
                 .build();
-        log.debug("Prepared invoice for review. documentId={}", documentId);
         return invoice;
     }
 
     /** Applies only fields present in the PATCH document and permits null only for nullable invoice fields. */
     private void applyInvoiceUpdates(InvoiceEntity invoice, UpdateInvoiceExtractionRequest request) {
-        log.debug("Applying supplied invoice fields. invoiceId={}", invoice.getId());
+        log.info("Start applying invoice changes.");
         if (request.hasField("sellerName")) {
             invoice.setSellerName(readRequiredText(request.getSellerName(), "sellerName"));
         }
@@ -366,14 +342,12 @@ public class DocumentService {
         if (request.hasField("currency")) {
             invoice.setCurrency(readOptionalText(request.getCurrency(), "currency"));
         }
-        log.debug("Supplied invoice fields applied. invoiceId={}", invoice.getId());
     }
 
     /** Reads a required non-blank textual invoice field. */
     private String readRequiredText(String value, String fieldName) {
-        log.debug("Validating required invoice text field. field={}", fieldName);
+        log.info("Start reading required text.");
         if (value == null || value.isBlank()) {
-            log.warn("Required invoice text rejected. field={}", fieldName);
             throw new InvalidInvoiceUpdateException(fieldName + " must be a non-blank string");
         }
         return value;
@@ -381,19 +355,17 @@ public class DocumentService {
 
     /** Reads a nullable textual invoice field, preserving explicit JSON null as a cleared value. */
     private String readOptionalText(String value, String fieldName) {
-        log.debug("Validating optional invoice text field. field={}", fieldName);
+        log.info("Start reading optional text.");
         return value;
     }
 
     /** Reads an ISO invoice date and rejects calendar dates later than today in Vietnam. */
     private LocalDate readRequiredDate(LocalDate value, String fieldName) {
-        log.debug("Validating invoice date field. field={}", fieldName);
+        log.info("Start reading a required date.");
         if (value == null) {
-            log.warn("Required invoice date is missing. field={}", fieldName);
             throw new InvalidInvoiceUpdateException(fieldName + " must use YYYY-MM-DD format");
         }
         if (value.isAfter(LocalDate.now(VIETNAM_ZONE))) {
-            log.warn("Future invoice date rejected. field={}", fieldName);
             throw new InvalidInvoiceUpdateException(fieldName + " must not be in the future");
         }
         return value;
@@ -401,14 +373,12 @@ public class DocumentService {
 
     /** Reads a numeric invoice amount and enforces the approved strictly-positive business rule. */
     private BigDecimal readRequiredAmount(BigDecimal value, String fieldName) {
-        log.debug("Validating invoice amount field. field={}", fieldName);
+        log.info("Start reading a required amount.");
         if (value == null) {
-            log.warn("Required invoice amount is missing. field={}", fieldName);
             throw new InvalidInvoiceUpdateException(fieldName + " must be a number greater than 0");
         }
         BigDecimal amount = value;
         if (amount.compareTo(BigDecimal.ZERO) <= 0) {
-            log.warn("Non-positive invoice amount rejected. field={}", fieldName);
             throw new InvalidInvoiceUpdateException(fieldName + " must be greater than 0");
         }
         return amount;
@@ -416,7 +386,7 @@ public class DocumentService {
 
     /** Loads an active document globally for managers and owner-scoped for employees. */
     private DocumentEntity findVisibleDocument(UUID documentId, Long ownerId, UserRole role) {
-        log.debug("Resolving visible document. ownerId={}, role={}, documentId={}", ownerId, role, documentId);
+        log.info("Start finding a visible document.");
         var document = role == UserRole.MANAGER
                 ? documentRepository.findByIdAndStatus(documentId, CommonStatus.ACTIVE)
                 : documentRepository.findByIdAndUploadedByIdAndStatus(documentId, ownerId, CommonStatus.ACTIVE);
@@ -425,7 +395,7 @@ public class DocumentService {
 
     /** Rejects invalid page bounds and reversed date ranges before querying document metadata. */
     private void validateFilters(DocumentListRequest request) {
-        log.debug("Validating document list pagination and date range");
+        log.info("Start validating document filters.");
         if (request.getPage() < 1 || request.getPage_size() < 1 || request.getPage_size() > 100) {
             throw new InvalidDocumentFilterException("page must be >= 1 and page_size must be between 1 and 100");
         }
@@ -437,7 +407,7 @@ public class DocumentService {
 
     /** Combines visibility and date filters with filename filtering and filename-or-uploader keyword matching. */
     private Specification<DocumentEntity> filters(DocumentListRequest request, Long ownerId, UserRole role) {
-        log.debug("Building role-scoped document filters. ownerId={}, role={}", ownerId, role);
+        log.info("Start building document filters.");
         OffsetDateTime from = request.getDate_from() == null ? null
                 : request.getDate_from().atStartOfDay(VIETNAM_ZONE).toOffsetDateTime();
         OffsetDateTime until;
@@ -462,7 +432,6 @@ public class DocumentService {
                 predicates.add(cb.like(cb.lower(root.get("originalFilename")), containsPattern(request.getFilename()), '!'));
             }
             if (request.getQ() != null && !request.getQ().isBlank()) {
-                log.debug("Applying document keyword search across filename and uploader name");
                 String pattern = containsPattern(request.getQ());
                 var uploaderMatch = query.subquery(Long.class);
                 var uploader = uploaderMatch.from(UserEntity.class);
@@ -485,7 +454,7 @@ public class DocumentService {
 
     /** Escapes SQL wildcard characters so filename and uploader searches match the submitted text literally. */
     private String containsPattern(String term) {
-        log.debug("Preparing literal case-insensitive document search");
+        log.info("Start building a search pattern.");
         return "%" + term.trim().toLowerCase(Locale.ROOT)
                 .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
     }

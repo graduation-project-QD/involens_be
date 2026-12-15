@@ -20,14 +20,15 @@ public class EmailService {
 
     /** Uses the configured SMTP transport and verified sender for application email delivery. */
     public EmailService(JavaMailSender mailSender, @Value("${app.mail.from}") String from) {
+        log.info("Start initializing email delivery.");
         this.mailSender = mailSender;
         this.from = from;
     }
 
     /** Delivers a one-time code with instructions for the requested account operation. */
     public boolean sendOtp(String recipient, String subject, String instruction, String otp) {
+        log.info("Start sending a verification code.");
         if (from.isBlank()) {
-            log.error("Email delivery unavailable: BREVO_FROM_EMAIL is not configured");
             return false;
         }
         try {
@@ -50,7 +51,6 @@ public class EmailService {
             return true;
         } catch (MailException | MessagingException | IOException exception) {
             // MailSendException can contain the full message, including the OTP.
-            log.error("Email delivery failed. failureType={}", exception.getClass().getSimpleName());
             return false;
         }
     }

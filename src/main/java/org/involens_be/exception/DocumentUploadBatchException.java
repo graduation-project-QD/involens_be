@@ -1,5 +1,8 @@
 package org.involens_be.exception;
 
+import lombok.extern.slf4j.Slf4j;
+
+@Slf4j
 public class DocumentUploadBatchException extends RuntimeException {
 
     /**
@@ -10,5 +13,6 @@ public class DocumentUploadBatchException extends RuntimeException {
      */
     public DocumentUploadBatchException(String message, Throwable cause) {
         super(message, cause);
+        log.info("Start initializing the document upload batch exception.");
     }
 }

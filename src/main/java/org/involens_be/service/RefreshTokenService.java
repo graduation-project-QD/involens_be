@@ -39,9 +39,8 @@ public class RefreshTokenService {
     /** Creates an independent login session and returns its plaintext credential only to the client. */
     @Transactional
     public LoginResponse issue(UserEntity user) {
-        log.info("Issuing authentication token pair. userId={}", user.getId());
+        log.info("Start issuing a refresh token.");
         if (refreshExpirationSeconds <= 0) {
-            log.error("Refresh token lifetime must be positive");
             throw new IllegalStateException("Refresh token lifetime must be positive");
         }
         byte[] secret = new byte[32];
@@ -54,14 +53,13 @@ public class RefreshTokenService {
                 .accessToken(jwtService.generateAccessToken(user)).expiresIn(jwtService.getExpirationSeconds())
                 .refreshToken(refreshToken).refreshExpiresIn(refreshExpirationSeconds)
                 .user(userMapper.toAuthUserResponse(user)).build();
-        log.info("Authentication token pair issued. userId={}", user.getId());
         return response;
     }
 
     /** Consumes a valid refresh credential once and atomically replaces it with a new seven-day session credential. */
     @Transactional
     public LoginResponse refresh(String refreshToken) {
-        log.info("Starting refresh token rotation");
+        log.info("Start refreshing a session.");
         RefreshTokenEntity token = requireUsableToken(refreshToken);
         UserEntity user = users.findByIdForUpdate(token.getUserId()).orElseThrow(this::invalidToken);
         if (user.getStatus() != CommonStatus.ACTIVE || user.getTokenVersion() != token.getTokenVersion()) {
@@ -70,14 +68,13 @@ public class RefreshTokenService {
         token.setRevoked(true);
         tokens.save(token);
         LoginResponse response = issue(user);
-        log.info("Refresh token rotation completed. userId={}", user.getId());
         return response;
     }
 
     /** Revokes only the supplied active refresh credential after verifying it belongs to the bearer user. */
     @Transactional
     public void revoke(String refreshToken, Long userId) {
-        log.info("Starting refresh token logout. userId={}", userId);
+        log.info("Start revoking a refresh token.");
         RefreshTokenEntity token = requireUsableToken(refreshToken);
         UserEntity user = users.findByIdForUpdate(userId).orElseThrow(this::invalidToken);
         if (!token.getUserId().equals(userId) || user.getStatus() != CommonStatus.ACTIVE
@@ -86,12 +83,11 @@ public class RefreshTokenService {
         }
         token.setRevoked(true);
         tokens.save(token);
-        log.info("Current session refresh token revoked. userId={}", userId);
     }
 
     /** Locks the hashed credential and rejects missing, expired or previously consumed tokens without revealing secrets. */
     private RefreshTokenEntity requireUsableToken(String refreshToken) {
-        log.debug("Validating refresh credential");
+        log.info("Start validating a refresh token.");
         if (refreshToken == null || refreshToken.isBlank()) {
             throw invalidToken();
         }
@@ -104,19 +100,18 @@ public class RefreshTokenService {
 
     /** Computes the irreversible database lookup key for a high-entropy refresh credential. */
     private String hash(String refreshToken) {
-        log.debug("Computing refresh credential lookup hash");
+        log.info("Start hashing a refresh token.");
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(refreshToken.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException exception) {
-            log.error("Refresh token hashing is unavailable", exception);
             throw new IllegalStateException("Refresh token hashing is unavailable", exception);
         }
     }
 
     /** Reports a uniform authentication failure for refresh credentials and unavailable accounts. */
     private InvalidCredentialsException invalidToken() {
-        log.warn("Refresh credential rejected: invalid, expired, revoked or account unavailable");
+        log.info("Start building a token error.");
         return new InvalidCredentialsException("Refresh token is invalid or expired");
     }
 }

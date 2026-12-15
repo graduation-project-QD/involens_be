@@ -7,6 +7,6 @@ public class DocumentNotFoundException extends RuntimeException {
     /** Reports that no active document is visible to the requesting owner. */
     public DocumentNotFoundException() {
         super("Document not found");
-        log.warn("Requested document was not found within the owner's active documents");
+        log.info("Start initializing the document not found exception.");
     }
 }

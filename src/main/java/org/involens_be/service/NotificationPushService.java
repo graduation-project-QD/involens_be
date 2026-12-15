@@ -23,11 +23,10 @@ public class NotificationPushService {
 
     /** Schedules a bell refresh only if the notification transaction commits. */
     public void afterCommit(Long owner, UUID notificationId) {
-        log.debug("Scheduling bell refresh. owner={}, notificationId={}", owner, notificationId);
+        log.info("Start scheduling a notification refresh.");
         for (TransactionSynchronization synchronization : TransactionSynchronizationManager.getSynchronizations()) {
             if (synchronization instanceof BellRefresh refresh && refresh.owner.equals(owner)) {
                 refresh.notificationId = java.util.Objects.equals(refresh.notificationId, notificationId) ? notificationId : null;
-                log.debug("Coalesced bell refresh for transaction. owner={}", owner);
                 return;
             }
         }
@@ -41,21 +40,21 @@ public class NotificationPushService {
 
         /** Captures the recipient and optional single changed entry for delivery after commit. */
         private BellRefresh(Long owner, UUID notificationId) {
-            log.debug("Capturing transaction bell refresh. owner={}", owner);
+            log.info("Start initializing a pending refresh.");
             this.owner = owner;
             this.notificationId = notificationId;
         }
 
         /** Notifies authenticated uploader tabs only after the notification transaction succeeds. */
         @Override public void afterCommit() {
-            log.debug("Publishing committed bell refresh. owner={}", owner);
+            log.info("Start processing a committed refresh.");
             send(owner, notificationId);
         }
     }
 
     /** Reads committed unread groups and sends their count to uploader tabs, containing delivery failures. */
     private void send(Long owner, UUID notificationId) {
-        log.debug("Sending uploader bell refresh. owner={}", owner);
+        log.info("Start sending a notification refresh.");
         try {
             TransactionTemplate transaction = new TransactionTemplate(transactionManager);
             transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -69,12 +68,11 @@ public class NotificationPushService {
                     messaging.convertAndSendToUser(session, "/queue/notifications",
                             change);
                 } catch (RuntimeException exception) {
-                    log.error("Bell refresh delivery failed. owner={}, session={}", owner, session, exception);
+                    // Continue delivery to the remaining sessions.
                 }
             }
-            log.debug("Bell refresh delivery completed. owner={}, unreadCount={}", owner, unreadCount);
         } catch (RuntimeException exception) {
-            log.error("Bell refresh preparation failed. owner={}", owner, exception);
+            // A failed notification cannot undo the committed transaction.
         }
     }
 }

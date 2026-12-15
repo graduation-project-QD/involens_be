@@ -28,27 +28,23 @@ public class InvoiceService {
     /** Lists extraction outcomes matching supplier IDs and other filters within the caller's visibility. */
     @Transactional(readOnly = true)
     public InvoiceListResponse listInvoices(InvoiceListRequest request, Long userId, UserRole role) {
-        log.info("Listing extracted invoices. userId={}, role={}, state={}, page={}, pageSize={}",
-                userId, role, request.getCurrent_state(), request.getPage(), request.getPage_size());
+        log.info("Start listing extracted invoices.");
         List<DocumentState> states = request.getCurrent_state() == null
                 ? List.of(DocumentState.EXTRACT_SUCCESS, DocumentState.REVIEW_REQUIRED, DocumentState.EXTRACT_FAILED)
                 : List.of(request.getCurrent_state());
         boolean filterVendors = request.getVendor_ids() != null && !request.getVendor_ids().isEmpty();
         List<Long> vendorIds = filterVendors ? request.getVendor_ids() : Collections.singletonList(null);
-        log.debug("Applying invoice supplier filter. userId={}, enabled={}, selectedCount={}",
-                userId, filterVendors, filterVendors ? vendorIds.size() : 0);
         var result = invoices.findVisibleInvoices(states, role == UserRole.MANAGER, userId, keywordPattern(request.getQ()),
                 filterVendors, vendorIds,
                 request.getDate_from(), request.getDate_to(), PageRequest.of(request.getPage() - 1, request.getPage_size()));
         var items = result.getContent().stream().map(this::toListItem).toList();
-        log.info("Extracted invoices loaded. userId={}, total={}, returned={}", userId, result.getTotalElements(), items.size());
         return InvoiceListResponse.builder().items(items).total(result.getTotalElements())
                 .page(request.getPage()).pageSize(request.getPage_size()).build();
     }
 
     /** Prepares a literal substring for filename or uploader matching, ignoring blank keywords. */
     private String keywordPattern(String query) {
-        log.debug("Preparing invoice filename or uploader search. filtered={}", query != null && !query.isBlank());
+        log.info("Start building an invoice search pattern.");
         if (query == null || query.isBlank()) {
             return null;
         }
@@ -58,7 +54,7 @@ public class InvoiceService {
 
     /** Exposes invoice fields and document errors, preserving missing values and normalizing upload time to UTC. */
     private InvoiceListItemResponse toListItem(InvoiceRepository.InvoiceListRow row) {
-        log.debug("Mapping extracted invoice list item. documentId={}, state={}", row.documentId(), row.currentState());
+        log.info("Start mapping an invoice list item.");
         return InvoiceListItemResponse.builder().id(row.id()).documentId(row.documentId())
                 .thumbnailUrl(thumbnails.createUrl(row.thumbnailObjectKey()))
                 .originalFilename(row.originalFilename()).sellerName(row.sellerName())

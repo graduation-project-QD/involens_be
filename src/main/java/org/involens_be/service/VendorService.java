@@ -27,23 +27,16 @@ public class VendorService {
      */
     @Transactional
     public Long resolveVendorId(String sellerName, String taxCode) {
-        log.debug("Resolving invoice supplier. hasSellerName={}", sellerName != null && !sellerName.isBlank());
+        log.info("Start resolving a vendor ID.");
         if (sellerName == null || sellerName.isBlank()) {
-            log.info("Skipping supplier creation because the invoice has no seller name");
             return null;
         }
         String name = sellerName.trim();
         try {
-            log.debug("Acquiring supplier name lock");
             vendors.acquireNameLock(name);
             var matches = vendors.findByNormalizedName(name);
             if (!matches.isEmpty()) {
                 Long vendorId = matches.getFirst().getId();
-                if (matches.size() > 1) {
-                    log.warn("Duplicate suppliers share one normalized name; reusing the oldest. vendorId={}, matches={}",
-                            vendorId, matches.size());
-                }
-                log.debug("Reusing invoice supplier. vendorId={}", vendorId);
                 return vendorId;
             }
             VendorEntity vendor = VendorEntity.builder()
@@ -52,10 +45,8 @@ public class VendorService {
                     .status(CommonStatus.ACTIVE.name())
                     .build();
             VendorEntity saved = vendors.save(vendor);
-            log.info("Created invoice supplier. vendorId={}", saved.getId());
             return saved.getId();
         } catch (RuntimeException exception) {
-            log.error("Failed to resolve invoice supplier", exception);
             throw exception;
         }
     }
@@ -63,21 +54,19 @@ public class VendorService {
     /** Finds active suppliers of the caller's eligible uploads, optionally matching their names. */
     @Transactional(readOnly = true)
     public List<VendorListItemResponse> listVendors(Long userId, String query) {
-        log.info("Listing invoice suppliers. userId={}", userId);
+        log.info("Start listing vendors.");
         try {
             var result = vendors.findForUploader(userId, keywordPattern(query),
                     List.of(DocumentState.EXTRACT_SUCCESS, DocumentState.REVIEW_REQUIRED, DocumentState.EXTRACT_FAILED));
-            log.info("Invoice suppliers loaded. userId={}, returned={}", userId, result.size());
             return result;
         } catch (RuntimeException exception) {
-            log.error("Failed to list invoice suppliers. userId={}", userId, exception);
             throw exception;
         }
     }
 
     /** Converts a supplier name search to a literal substring, treating blank text as no filter. */
     private String keywordPattern(String query) {
-        log.debug("Preparing supplier name search. filtered={}", query != null && !query.isBlank());
+        log.info("Start building a vendor search pattern.");
         if (query == null || query.isBlank()) {
             return null;
         }

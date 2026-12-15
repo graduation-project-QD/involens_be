@@ -17,9 +17,8 @@ public class OffsetDateTimeTypeAdapter
             OffsetDateTime value,
             Type sourceType,
             JsonSerializationContext context) {
-        log.debug("Starting OffsetDateTime serialization. value={}", value);
+        log.info("Start serializing an offset timestamp.");
         JsonElement result = new JsonPrimitive(DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(value));
-        log.debug("OffsetDateTime serialized successfully. value={}", value);
         return result;
     }
 
@@ -29,14 +28,12 @@ public class OffsetDateTimeTypeAdapter
             JsonElement json,
             Type targetType,
             JsonDeserializationContext context) throws JsonParseException {
+        log.info("Start deserializing an offset timestamp.");
         String value = json.getAsString();
-        log.debug("Starting OffsetDateTime deserialization. value={}", value);
         try {
             OffsetDateTime result = OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME);
-            log.debug("OffsetDateTime deserialized successfully. value={}", value);
             return result;
         } catch (RuntimeException exception) {
-            log.warn("OffsetDateTime deserialization failed. value={}", value, exception);
             throw new JsonParseException("Invalid ISO-8601 offset date-time: " + value, exception);
         }
     }

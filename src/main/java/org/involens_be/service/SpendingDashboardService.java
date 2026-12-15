@@ -24,7 +24,7 @@ public class SpendingDashboardService {
     /** Computes the caller's annual and selected-period spending, previous-period comparison and pending count. */
     @Transactional(readOnly = true)
     public SpendingDashboardResponse report(SpendingDashboardRequest request, Long userId) {
-        log.info("Starting personal spending dashboard. userId={}, year={}, month={}", userId, request.getYear(), request.getMonth());
+        log.info("Start building the spending dashboard.");
         LocalDate yearStart = LocalDate.of(request.getYear(), 1, 1);
         LocalDate yearEnd = LocalDate.of(request.getYear(), 12, 31);
         LocalDate start = request.getMonth() == null ? yearStart : yearStart.withMonth(request.getMonth());
@@ -34,7 +34,6 @@ public class SpendingDashboardService {
         try {
             rows = repository.findSpendingRows(userId, previousStart.isBefore(yearStart) ? previousStart : yearStart, yearEnd);
         } catch (RuntimeException exception) {
-            log.error("Failed to load personal spending dashboard. userId={}", userId, exception);
             throw exception;
         }
         List<SpendingRow> approved = rows.stream().filter(row -> row.state() == DocumentState.EXTRACT_SUCCESS
@@ -45,7 +44,6 @@ public class SpendingDashboardService {
         BigDecimal previous = summarize(within(approved, previousStart, start.minusDays(1))).totalAmount();
         BigDecimal change = request.getMonth() == null && previous.signum() == 0
                 ? null : period.totalAmount().subtract(previous);
-        log.debug("Computed comparison. userId={}, previousPeriodHasZeroAmount={}", userId, previous.signum() == 0);
         List<MonthlySpending> months = new ArrayList<>();
         for (int month = 1; month <= 12; month++) {
             LocalDate monthStart = yearStart.withMonth(month);
@@ -54,21 +52,20 @@ public class SpendingDashboardService {
         }
         long pending = within(rows, start, end).stream().filter(row -> row.state() == DocumentState.REVIEW_REQUIRED).count();
         List<VendorSpending> vendors = rankVendors(selected);
-        log.info("Personal spending dashboard completed. userId={}, invoices={}, pending={}", userId, period.invoiceCount(), pending);
         return new SpendingDashboardResponse(request.getYear(), request.getMonth(), annual, period, previous, change,
                 months, vendors, pending);
     }
 
     /** Selects rows using inclusive invoice dates, excluding invoices without a date. */
     private List<SpendingRow> within(List<SpendingRow> rows, LocalDate from, LocalDate to) {
-        log.trace("Selecting dashboard invoice dates. from={}, to={}", from, to);
+        log.info("Start checking the reporting period.");
         return rows.stream().filter(row -> row.invoiceDate() != null && !row.invoiceDate().isBefore(from)
                 && !row.invoiceDate().isAfter(to)).toList();
     }
 
     /** Totals eligible invoices and rounds their average to two decimal places. */
     private Summary summarize(List<SpendingRow> rows) {
-        log.trace("Summarizing dashboard invoices. count={}", rows.size());
+        log.info("Start summarizing spending.");
         BigDecimal amount = rows.stream().map(SpendingRow::totalAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
         return new Summary(amount, rows.size(), rows.isEmpty() ? BigDecimal.ZERO
                 : amount.divide(BigDecimal.valueOf(rows.size()), 2, RoundingMode.HALF_UP));
@@ -76,7 +73,7 @@ public class SpendingDashboardService {
 
     /** Ranks five suppliers by amount, using ID for ties, and combines remaining or unidentified suppliers as Other. */
     private List<VendorSpending> rankVendors(List<SpendingRow> rows) {
-        log.debug("Ranking dashboard suppliers. invoices={}", rows.size());
+        log.info("Start ranking vendors.");
         Map<Long, BigDecimal> amounts = new HashMap<>();
         Map<Long, String> names = new HashMap<>();
         BigDecimal other = BigDecimal.ZERO;
@@ -101,7 +98,6 @@ public class SpendingDashboardService {
         if (hasOther) {
             result.add(new VendorSpending(null, "Khác", other, true));
         }
-        log.debug("Dashboard supplier ranking completed. groups={}", result.size());
         return result;
     }
 }

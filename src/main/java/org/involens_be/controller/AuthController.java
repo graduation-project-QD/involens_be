@@ -50,6 +50,7 @@ public class AuthController {
     @PostMapping("/forgot-password")
     public BaseResponse<Void> forgotPassword(
             @Valid @RequestBody org.involens_be.dto.request.ForgotPasswordRequest request) {
+        log.info("Start requesting a password recovery code. request=[REDACTED]");
         passwordRecoveryService.requestOtp(request.getEmail());
         return BaseResponse.ok(null, "If the email is registered, you will receive password recovery instructions");
     }
@@ -61,6 +62,7 @@ public class AuthController {
     @PostMapping("/reset-password")
     public BaseResponse<Void> recoverPassword(
             @Valid @RequestBody org.involens_be.dto.request.RecoverPasswordRequest request) {
+        log.info("Start recovering an account password. request=[REDACTED]");
         passwordRecoveryService.recoverPassword(request);
         return BaseResponse.success(null);
     }
@@ -70,6 +72,7 @@ public class AuthController {
     @PostMapping("/register/otp")
     public BaseResponse<Void> requestRegistrationOtp(
             @Valid @RequestBody org.involens_be.dto.request.RegistrationOtpRequest request) {
+        log.info("Start requesting a registration code. request=[REDACTED]");
         authService.requestRegistrationOtp(request.email());
         return BaseResponse.ok(null, "Registration OTP sent");
     }
@@ -84,9 +87,8 @@ public class AuthController {
     @PostMapping("/register")
     public BaseResponse<LoginResponse> register(
             @Valid @RequestBody org.involens_be.dto.request.RegisterRequest request) {
-        log.info("Received public registration request. email={}", request.getEmail());
+        log.info("Start registering an account. request=[REDACTED]");
         LoginResponse response = authService.register(request);
-        log.info("Public registration completed. email={}", request.getEmail());
         return BaseResponse.success(response);
     }
 
@@ -99,8 +101,9 @@ public class AuthController {
     @GetMapping("/accounts/{id}")
     public BaseResponse<AccountListItemResponse> getAccount(@PathVariable Long id,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start retrieving an account. userId={}, id={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), id);
         var response = authService.getAccount(id, readRole(jwt));
-        log.info("Account detail request completed. userId={}", id);
         return BaseResponse.success(response);
     }
 
@@ -118,7 +121,9 @@ public class AuthController {
     public BaseResponse<AccountListItemResponse> updateAccount(@PathVariable Long id,
             @Valid @RequestBody UpdateAccountRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
-        log.info("Received account permission update. userId={}", id);
+        log.info("Start updating an account. userId={}, id={}, role={}, status={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), id, request.getRole(),
+            request.getStatus());
         var response = authService.updateAccount(id, request, readRole(jwt));
         return BaseResponse.success(response);
     }
@@ -135,7 +140,8 @@ public class AuthController {
     @DeleteMapping("/accounts/{id}")
     public BaseResponse<Void> deleteAccount(@PathVariable Long id,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
-        log.info("Received account soft deletion request. userId={}", id);
+        log.info("Start deactivating an account. userId={}, id={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), id);
         authService.deleteAccount(id, readRole(jwt));
         return BaseResponse.success(null);
     }
@@ -148,8 +154,9 @@ public class AuthController {
     @PostMapping("/me/change-password")
     public BaseResponse<Void> changePassword(@Valid @RequestBody ChangePasswordRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start changing the current password. userId={}, request={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), "[REDACTED]");
         Long id = ((Number) jwt.getClaim("userId")).longValue();
-        log.info("Received self-service password change. userId={}", id);
         authService.changePassword(id, request);
         return BaseResponse.success(null);
     }
@@ -165,7 +172,8 @@ public class AuthController {
     public BaseResponse<Void> resetPassword(@PathVariable Long id,
             @Valid @RequestBody ResetPasswordRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
-        log.info("Received manager password reset. userId={}", id);
+        log.info("Start resetting an account password. userId={}, id={}, request={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), id, "[REDACTED]");
         authService.resetPassword(id, request, readRole(jwt));
         return BaseResponse.success(null);
     }
@@ -185,9 +193,10 @@ public class AuthController {
     public BaseResponse<AccountListResponse> listAccounts(
             @Valid @ModelAttribute @ParameterObject AccountListRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start listing accounts. userId={}, page={}, page_size={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), request.getPage(),
+            request.getPage_size());
         UserRole role = readRole(jwt);
-        log.info("Received account listing request. role={}, page={}, pageSize={}",
-                role, request.getPage(), request.getPage_size());
         var response = authService.listAccounts(request, role);
         return BaseResponse.success(response);
     }
@@ -214,9 +223,9 @@ public class AuthController {
     public BaseResponse<AuthUserResponse> createAccount(
             @Valid @RequestBody CreateUserAccountRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start creating an account. userId={}, role={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), request.getRole());
         UserRole creatorRole = readRole(jwt);
-        log.info("Received manager account creation request. email={}, requestedRole={}, creatorRole={}",
-                request.getEmail(), request.getRole(), creatorRole);
         AuthUserResponse response = authService.createAccount(request, creatorRole);
         return BaseResponse.success(response);
     }
@@ -237,7 +246,7 @@ public class AuthController {
     })
     @PostMapping("/login")
     public BaseResponse<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
-        log.info("Received login request. email={}", request.getEmail());
+        log.info("Start authenticating a login. request=[REDACTED]");
         LoginResponse response = authService.login(request);
         return BaseResponse.success(response);
     }
@@ -251,9 +260,8 @@ public class AuthController {
             @ApiResponse(responseCode = "401", description = "Refresh token is invalid, expired or revoked")})
     @PostMapping("/refresh-token")
     public BaseResponse<LoginResponse> refreshToken(@Valid @RequestBody RefreshTokenRequest request) {
-        log.info("Received authentication refresh request");
+        log.info("Start refreshing a session. request=[REDACTED]");
         LoginResponse response = authService.refreshToken(request.getRefreshToken());
-        log.info("Authentication refresh request completed");
         return BaseResponse.success(response);
     }
 
@@ -273,7 +281,7 @@ public class AuthController {
     })
     @GetMapping("/me")
     public BaseResponse<CurrentUserResponse> me(@Parameter(hidden = true) Authentication authentication) {
-        log.info("Received current-user request. subject={}", authentication.getName());
+        log.info("Start retrieving the current profile.");
         CurrentUserResponse response = authService.getCurrentUser(authentication);
         return BaseResponse.success(response);
     }
@@ -283,6 +291,7 @@ public class AuthController {
     @PatchMapping("/me")
     public BaseResponse<CurrentUserResponse> updateProfile(@Valid @RequestBody UpdateProfileRequest request,
             @Parameter(hidden = true) Authentication authentication) {
+        log.info("Start updating the current profile. request=[REDACTED]");
         return BaseResponse.success(authService.updateProfile(authentication, request));
     }
 
@@ -305,10 +314,10 @@ public class AuthController {
     @PostMapping("/logout")
     public BaseResponse<Void> logout(@Valid @RequestBody RefreshTokenRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start ending a session. userId={}, request={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), "[REDACTED]");
         Long userId = ((Number) jwt.getClaim("userId")).longValue();
-        log.info("Received current session logout. userId={}", userId);
         authService.logout(request.getRefreshToken(), userId);
-        log.info("Current session logout request completed. userId={}", userId);
         return BaseResponse.ok(null, "Logout successfully");
     }
 
@@ -319,13 +328,12 @@ public class AuthController {
      * @return role represented by the token
      */
     private UserRole readRole(Jwt jwt) {
+        log.info("Start reading the caller role.");
         String roleClaim = jwt.getClaimAsString("role");
         try {
             UserRole role = UserRole.valueOf(roleClaim);
-            log.debug("Authenticated role read for manager account operations. role={}", role);
             return role;
         } catch (IllegalArgumentException | NullPointerException exception) {
-            log.error("Authenticated token does not contain a valid role claim. subject={}", jwt.getSubject());
             throw new IllegalStateException("Authenticated token does not contain a valid role");
         }
     }

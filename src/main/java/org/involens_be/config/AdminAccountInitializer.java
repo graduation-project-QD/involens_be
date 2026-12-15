@@ -40,21 +40,18 @@ public class AdminAccountInitializer implements ApplicationRunner {
      */
     @Override
     public void run(ApplicationArguments args) {
-        log.info("Starting development admin account initialization");
+        log.info("Start initializing the development administrator.");
         try {
             if (email.isBlank()) {
-                log.error("Development admin initialization skipped: ADMIN_EMAIL is required");
                 return;
             }
 
             String normalizedEmail = email.trim();
             if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
-                log.info("Development admin initialization skipped: configured account already exists");
                 return;
             }
 
             if (password.isBlank() || fullName.isBlank()) {
-                log.error("Development admin initialization skipped: ADMIN_PASSWORD and ADMIN_FULL_NAME are required");
                 return;
             }
 
@@ -65,11 +62,9 @@ public class AdminAccountInitializer implements ApplicationRunner {
                     .role(UserRole.MANAGER)
                     .status(CommonStatus.ACTIVE)
                     .build();
-            UserEntity savedUser = userRepository.saveAndFlush(user);
-            log.info("Development admin account created successfully. userId={}, role={}",
-                    savedUser.getId(), savedUser.getRole());
+            userRepository.saveAndFlush(user);
         } catch (Exception exception) {
-            log.error("Development admin account initialization failed; application startup will continue", exception);
+            // Allow startup to continue without the development administrator.
         }
     }
 }

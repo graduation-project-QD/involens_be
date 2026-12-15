@@ -35,17 +35,16 @@ public class WebSocketSessionService {
 
     /** Registers the transport so authenticated token expiry can close its underlying connection. */
     public void opened(WebSocketSession session) {
-        log.debug("Registering document WebSocket transport. sessionId={}", session.getId());
+        log.info("Start tracking an open session.");
         expirationExecutor.setRemoveOnCancelPolicy(true);
         sockets.put(session.getId(), session);
     }
 
     /** Binds one validated token to the transport and schedules closure at its exact expiry time. */
     public void authenticate(String sessionId, Jwt token) {
-        log.debug("Authenticating document WebSocket session. sessionId={}", sessionId);
+        log.info("Start authenticating a session.");
         if (sessionId == null || !sockets.containsKey(sessionId) || token.getExpiresAt() == null
                 || !token.getExpiresAt().isAfter(Instant.now()) || tokens.putIfAbsent(sessionId, token) != null) {
-            log.warn("Document WebSocket authentication rejected. sessionId={}", sessionId);
             throw new AccessDeniedException("Invalid WebSocket session");
         }
         ScheduledFuture<?> task = expirationExecutor.schedule(() -> close(sessionId),
@@ -54,15 +53,13 @@ public class WebSocketSessionService {
         if (!sockets.containsKey(sessionId)) {
             closed(sessionId);
         }
-        log.info("Document WebSocket authenticated. sessionId={}", sessionId);
     }
 
     /** Revalidates signature, expiry and account status before a frame or notification uses this session. */
     public Jwt validatedToken(String sessionId) {
-        log.debug("Checking document WebSocket authorization. sessionId={}", sessionId);
+        log.info("Start validating a session token.");
         Jwt token = sessionId == null ? null : tokens.get(sessionId);
         if (token == null || !token.getExpiresAt().isAfter(Instant.now())) {
-            log.warn("Document WebSocket session is unauthenticated or expired. sessionId={}", sessionId);
             throw new AccessDeniedException("WebSocket authentication required");
         }
         return decoder.decode(token.getTokenValue());
@@ -70,7 +67,7 @@ public class WebSocketSessionService {
 
     /** Returns only sessions belonging to the uploader or a currently authorized manager. */
     public Set<String> recipients(Long ownerId) {
-        log.debug("Selecting document status recipients. ownerId={}", ownerId);
+        log.info("Start finding status recipients.");
         Set<String> recipients = new HashSet<>();
         for (String sessionId : tokens.keySet()) {
             try {
@@ -81,7 +78,6 @@ public class WebSocketSessionService {
                     recipients.add(sessionId);
                 }
             } catch (RuntimeException exception) {
-                log.warn("Closing document WebSocket with invalid authorization. sessionId={}", sessionId);
                 close(sessionId);
             }
         }
@@ -90,7 +86,7 @@ public class WebSocketSessionService {
 
     /** Selects only the recipient's own sessions, without granting managers access to another uploader's bell. */
     public Set<String> ownerRecipients(Long ownerId) {
-        log.debug("Selecting private bell recipients. ownerId={}", ownerId);
+        log.info("Start finding owner sessions.");
         Set<String> recipients = new HashSet<>();
         for (String sessionId : tokens.keySet()) {
             try {
@@ -100,17 +96,15 @@ public class WebSocketSessionService {
                     recipients.add(sessionId);
                 }
             } catch (RuntimeException exception) {
-                log.warn("Closing invalid bell recipient session. sessionId={}", sessionId);
                 close(sessionId);
             }
         }
-        log.debug("Private bell recipients selected. ownerId={}, count={}", ownerId, recipients.size());
         return recipients;
     }
 
     /** Releases token and timer state when the underlying connection ends. */
     public void closed(String sessionId) {
-        log.debug("Removing document WebSocket session. sessionId={}", sessionId);
+        log.info("Start removing a closed session.");
         sockets.remove(sessionId);
         tokens.remove(sessionId);
         ScheduledFuture<?> task = expiryTasks.remove(sessionId);
@@ -121,14 +115,14 @@ public class WebSocketSessionService {
 
     /** Closes an expired or revoked connection and removes it from notification recipients. */
     private void close(String sessionId) {
-        log.info("Closing document WebSocket authorization. sessionId={}", sessionId);
+        log.info("Start closing a session.");
         WebSocketSession socket = sockets.get(sessionId);
         closed(sessionId);
         if (socket != null && socket.isOpen()) {
             try {
                 socket.close(CloseStatus.POLICY_VIOLATION);
             } catch (IOException exception) {
-                log.warn("Document WebSocket close failed. sessionId={}", sessionId, exception);
+                // Continue cleanup even if the socket cannot be closed.
             }
         }
     }
@@ -136,7 +130,7 @@ public class WebSocketSessionService {
     /** Stops expiry timers and closes remaining document subscriptions on application shutdown. */
     @PreDestroy
     public void shutdown() {
-        log.info("Stopping document WebSocket sessions");
+        log.info("Start closing all sessions.");
         expirationExecutor.shutdownNow();
         Set.copyOf(sockets.keySet()).forEach(this::close);
     }

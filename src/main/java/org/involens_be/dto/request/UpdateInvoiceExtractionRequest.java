@@ -28,7 +28,7 @@ public class UpdateInvoiceExtractionRequest {
     /** Records a complete replacement list while distinguishing omission from explicit null. */
     @JsonSetter("items")
     public void setItems(List<InvoiceItemRequest> value) {
-        log.debug("Recording reviewed invoice items");
+        log.info("Start recording reviewed items.");
         items = value;
         suppliedFields.add("items");
     }
@@ -39,14 +39,14 @@ public class UpdateInvoiceExtractionRequest {
 
     /** Identifies fields supplied by the reviewer, including explicit null values. */
     public boolean hasField(String fieldName) {
-        log.debug("Checking supplied invoice field. field={}", fieldName);
+        log.info("Start checking field presence.");
         return suppliedFields.contains(fieldName);
     }
 
     /** Records the reviewed seller name and its presence for partial updates. */
     @JsonSetter("sellerName")
     public void setSellerName(String value) {
-        log.debug("Recording reviewed seller name");
+        log.info("Start recording the seller name.");
         sellerName = value;
         suppliedFields.add("sellerName");
     }
@@ -54,7 +54,7 @@ public class UpdateInvoiceExtractionRequest {
     /** Records the seller address, allowing explicit null to clear it. */
     @JsonSetter("sellerAddress")
     public void setSellerAddress(String value) {
-        log.debug("Recording reviewed seller address");
+        log.info("Start recording the seller address.");
         sellerAddress = value;
         suppliedFields.add("sellerAddress");
     }
@@ -62,7 +62,7 @@ public class UpdateInvoiceExtractionRequest {
     /** Records the reviewed invoice number and its presence for partial updates. */
     @JsonSetter("invoiceNumber")
     public void setInvoiceNumber(String value) {
-        log.debug("Recording reviewed invoice number");
+        log.info("Start recording the invoice number.");
         invoiceNumber = value;
         suppliedFields.add("invoiceNumber");
     }
@@ -70,7 +70,7 @@ public class UpdateInvoiceExtractionRequest {
     /** Records the tax code, allowing explicit null to clear it. */
     @JsonSetter("taxCode")
     public void setTaxCode(String value) {
-        log.debug("Recording reviewed tax code");
+        log.info("Start recording the tax code.");
         taxCode = value;
         suppliedFields.add("taxCode");
     }
@@ -78,7 +78,7 @@ public class UpdateInvoiceExtractionRequest {
     /** Records the reviewed invoice date and its presence for validation. */
     @JsonSetter("invoiceDate")
     public void setInvoiceDate(LocalDate value) {
-        log.debug("Recording reviewed invoice date");
+        log.info("Start recording the invoice date.");
         invoiceDate = value;
         suppliedFields.add("invoiceDate");
     }
@@ -86,7 +86,7 @@ public class UpdateInvoiceExtractionRequest {
     /** Records the reviewed decimal amount without losing precision. */
     @JsonSetter("totalAmount")
     public void setTotalAmount(BigDecimal value) {
-        log.debug("Recording reviewed invoice amount");
+        log.info("Start recording the invoice total.");
         totalAmount = value;
         suppliedFields.add("totalAmount");
     }
@@ -94,7 +94,7 @@ public class UpdateInvoiceExtractionRequest {
     /** Records the reviewed currency and its presence for partial updates. */
     @JsonSetter("currency")
     public void setCurrency(String value) {
-        log.debug("Recording reviewed invoice currency");
+        log.info("Start recording the currency.");
         currency = value;
         suppliedFields.add("currency");
     }

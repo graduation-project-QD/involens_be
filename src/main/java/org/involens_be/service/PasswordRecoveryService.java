@@ -1,5 +1,7 @@
 package org.involens_be.service;
 
+import lombok.extern.slf4j.Slf4j;
+
 import lombok.RequiredArgsConstructor;
 import org.involens_be.common.CommonStatus;
 import org.involens_be.dto.request.RecoverPasswordRequest;
@@ -20,6 +22,7 @@ import static org.involens_be.exception.PasswordRecoveryException.Reason.*;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class PasswordRecoveryService {
     private static final int OTP_LIFETIME_SECONDS = 300;
     private static final int RESEND_DELAY_SECONDS = 60;
@@ -34,6 +37,7 @@ public class PasswordRecoveryService {
     /** Sends a fresh challenge for an active account, preserving the previous challenge when SMTP fails. */
     @Transactional
     public void requestOtp(String email) {
+        log.info("Start requesting a recovery code.");
         UserEntity user = lockActiveAccount(email);
         PasswordRecoveryOtpEntity challenge = otpRepository.findById(user.getId()).orElse(null);
         Instant now = Instant.now();
@@ -64,6 +68,7 @@ public class PasswordRecoveryService {
     /** Consumes a valid OTP and replaces the password atomically; incorrect attempts must survive rejection. */
     @Transactional(noRollbackFor = PasswordRecoveryException.class)
     public void recoverPassword(RecoverPasswordRequest request) {
+        log.info("Start recovering a password.");
         UserEntity user = lockActiveAccount(request.getEmail());
         PasswordRecoveryOtpEntity challenge = otpRepository.findById(user.getId())
                 .orElseThrow(this::invalidOtp);
@@ -84,6 +89,7 @@ public class PasswordRecoveryService {
 
     /** Locks the account shared by OTP issuance and consumption and rejects unavailable email addresses. */
     private UserEntity lockActiveAccount(String email) {
+        log.info("Start locking the active account.");
         return userRepository.findByEmailForUpdate(email.trim())
                 .filter(user -> user.getStatus() == CommonStatus.ACTIVE)
                 .orElseThrow(() -> new PasswordRecoveryException(INVALID_EMAIL, "email không đúng"));
@@ -91,6 +97,7 @@ public class PasswordRecoveryService {
 
     /** Generates six unpredictable digits different from the previous challenge so resend invalidates its code. */
     private String generateOtp(PasswordRecoveryOtpEntity previous) {
+        log.info("Start generating a recovery code.");
         String otp;
         do {
             otp = String.format(Locale.ROOT, "%06d", random.nextInt(1_000_000));
@@ -100,6 +107,7 @@ public class PasswordRecoveryService {
 
     /** Uses one safe explanation for missing, incorrect, expired, exhausted or already consumed OTPs. */
     private PasswordRecoveryException invalidOtp() {
+        log.info("Start building a recovery code error.");
         return new PasswordRecoveryException(INVALID_OTP, "OTP is invalid or expired");
     }
 }

@@ -29,13 +29,12 @@ public class WebSocketSecurityInterceptor implements ChannelInterceptor {
     /** Validates connection tokens and rejects publication or subscriptions outside the private status queue. */
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
+        log.info("Start authorizing an inbound WebSocket message.");
         StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
         if (accessor == null) {
-            log.warn("Rejecting document WebSocket frame without STOMP headers");
             throw new AccessDeniedException("STOMP headers required");
         }
         StompCommand command = accessor.getCommand();
-        log.debug("Authorizing document WebSocket frame. command={}, sessionId={}", command, accessor.getSessionId());
         try {
             if (command == StompCommand.CONNECT) {
                 String authorization = accessor.getFirstNativeHeader("Authorization");
@@ -64,7 +63,6 @@ public class WebSocketSecurityInterceptor implements ChannelInterceptor {
             }
             return message;
         } catch (RuntimeException exception) {
-            log.warn("Document WebSocket frame rejected. command={}, sessionId={}", command, accessor.getSessionId());
             throw new AccessDeniedException("Document WebSocket access denied", exception);
         }
     }

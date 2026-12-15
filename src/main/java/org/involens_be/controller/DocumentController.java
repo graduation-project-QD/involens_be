@@ -76,11 +76,11 @@ public class DocumentController {
     public BaseResponse<Void> deactivate(
             @Valid @RequestBody DeleteDocumentsRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start deactivating documents. userId={}, documentIds={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), request.getDocumentIds());
         Long userId = readUserId(jwt);
         UserRole role = readRole(jwt);
-        log.info("Received document deactivation request. count={}, userId={}, role={}", request.getDocumentIds().size(), userId, role);
         documentService.deactivateDocuments(request.getDocumentIds(), userId, role);
-        log.info("Document deactivation request completed. userId={}", userId);
         return BaseResponse.success(null);
     }
 
@@ -97,9 +97,10 @@ public class DocumentController {
     @GetMapping("/summary")
     public BaseResponse<DocumentSummaryResponse> summary(
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start retrieving the document summary. userId={}",
+            jwt == null ? null : jwt.getClaims().get("userId"));
         Long ownerId = readUserId(jwt);
         UserRole role = readRole(jwt);
-        log.info("Received document summary request. ownerId={}, role={}", ownerId, role);
         var response = documentService.getSummary(ownerId, role);
         return BaseResponse.success(response);
     }
@@ -121,9 +122,12 @@ public class DocumentController {
     public BaseResponse<DocumentListResponse> list(
             @Valid @ModelAttribute @ParameterObject DocumentListRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start listing documents. userId={}, hasFilename={}, hasQuery={}, current_state={}, uploaded_by={}, date_from={}, date_to={}, page={}, page_size={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), request.getFilename() != null,
+            request.getQ() != null, request.getCurrent_state(), request.getUploaded_by(),
+            request.getDate_from(), request.getDate_to(), request.getPage(), request.getPage_size());
         Long ownerId = readUserId(jwt);
         UserRole role = readRole(jwt);
-        log.info("Received document list request.");
         var response = documentService.listDocuments(request, ownerId, role);
         return BaseResponse.success(response);
     }
@@ -143,10 +147,11 @@ public class DocumentController {
     public BaseResponse<DocumentDetailResponse> detail(
             @PathVariable UUID documentId,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start retrieving document details. userId={}, documentId={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), documentId);
         Long ownerId = readUserId(jwt);
         UserRole role = readRole(jwt);
         var response = documentService.getDocument(documentId, ownerId, role);
-        log.info("Document detail request completed. documentId={}", documentId);
         return BaseResponse.success(response);
     }
 
@@ -164,10 +169,11 @@ public class DocumentController {
     public BaseResponse<ExtractionResultResponse> extractionResult(
             @PathVariable UUID documentId,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start retrieving extraction results. userId={}, documentId={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), documentId);
         Long ownerId = readUserId(jwt);
         UserRole role = readRole(jwt);
         var response = documentService.getExtractionResult(documentId, ownerId, role);
-        log.info("Extraction result request completed. ownerId={}, documentId={}", ownerId, documentId);
         return BaseResponse.success(response);
     }
 
@@ -191,14 +197,16 @@ public class DocumentController {
             @PathVariable UUID documentId,
             @RequestBody UpdateInvoiceExtractionRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start updating extraction results. userId={}, documentId={}, itemCount={}, version={}, invoiceDate={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), documentId,
+            request.getItems() == null ? null : request.getItems().size(), request.getVersion(),
+            request.getInvoiceDate());
         Long reviewerId = readUserId(jwt);
         UserRole role = readRole(jwt);
         try {
             var response = documentService.updateExtractionResult(documentId, request, reviewerId, role);
-            log.info("Extracted invoice update completed. documentId={}, reviewerId={}", documentId, reviewerId);
             return BaseResponse.success(response);
         } catch (OptimisticLockingFailureException | OptimisticLockException exception) {
-            log.warn("Invoice transaction conflicted. documentId={}, reviewerId={}", documentId, reviewerId, exception);
             throw new InvoiceConflictException("Hóa đơn đã được người khác chỉnh sửa");
         }
     }
@@ -225,10 +233,10 @@ public class DocumentController {
             @Parameter(description = "One or more JPG, JPEG, PNG, or PDF files", required = true)
             @RequestParam("files") List<MultipartFile> files,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start uploading documents. userId={}, fileCount={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), files == null ? null : files.size());
         Long uploadedById = readUserId(jwt);
         DocumentUploadResponse response = documentUploadService.uploadDocuments(files, uploadedById);
-        log.info("Document upload request completed successfully. uploadedById={}, fileCount={}",
-                uploadedById, response.getItems().size());
         return BaseResponse.success(response);
     }
 
@@ -252,15 +260,15 @@ public class DocumentController {
     public BaseResponse<DocumentUploadItemResponse> retryExtraction(
             @PathVariable UUID documentId,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start retrying extraction. userId={}, documentId={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), documentId);
         Long userId = readUserId(jwt);
         UserRole role = readRole(jwt);
 
         try {
             DocumentUploadItemResponse response = documentUploadService.retryExtraction(documentId, userId, role);
-            log.info("Document extraction retry request completed. documentId={}, userId={}", documentId, userId);
             return BaseResponse.success(response);
         } catch (DataAccessException | TransactionException exception) {
-            log.error("Document extraction retry transaction failed. documentId={}", documentId, exception);
             throw new DocumentRetryException(DocumentRetryException.Reason.PERSISTENCE_FAILED,
                     "Document extraction retry could not be persisted", exception);
         }
@@ -273,21 +281,21 @@ public class DocumentController {
      * @return authenticated user's database identifier
      */
     private Long readUserId(Jwt jwt) {
+        log.info("Start reading the caller ID.");
         Object userIdClaim = jwt.getClaim("userId");
         if (userIdClaim instanceof Number number) {
             return number.longValue();
         }
-        log.error("Authenticated token does not contain a numeric userId claim. subject={}", jwt.getSubject());
         throw new IllegalStateException("Authenticated token does not contain a valid userId");
     }
 
     /** Reads the application role embedded in an application-issued JWT. */
     private UserRole readRole(Jwt jwt) {
+        log.info("Start reading the caller role.");
         String roleClaim = jwt.getClaimAsString("role");
         try {
             return UserRole.valueOf(roleClaim);
         } catch (IllegalArgumentException | NullPointerException exception) {
-            log.error("Authenticated token does not contain a valid role claim. subject={}", jwt.getSubject());
             throw new IllegalStateException("Authenticated token does not contain a valid role");
         }
     }

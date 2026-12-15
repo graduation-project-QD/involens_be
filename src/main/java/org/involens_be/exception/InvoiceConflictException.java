@@ -8,6 +8,6 @@ public class InvoiceConflictException extends RuntimeException {
     /** Reports a stale invoice edit so the reviewer can reload the latest saved values. */
     public InvoiceConflictException(String message) {
         super(message);
-        log.warn("Invoice update rejected due to concurrent changes: {}", message);
+        log.info("Start initializing the invoice conflict exception.");
     }
 }

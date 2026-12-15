@@ -40,11 +40,8 @@ public class RegisterRequest {
     @AssertTrue(message = "Password confirmation must match password")
     @JsonIgnore
     public boolean isPasswordConfirmed() {
-        log.debug("Validating registration password confirmation");
+        log.info("Start checking registration password confirmation.");
         boolean matches = password == null || confirmPassword == null || password.equals(confirmPassword);
-        if (!matches) {
-            log.warn("Registration password confirmation does not match");
-        }
         return matches;
     }
 

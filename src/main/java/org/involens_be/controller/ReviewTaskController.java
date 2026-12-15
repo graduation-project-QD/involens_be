@@ -55,40 +55,42 @@ public class ReviewTaskController {
             @Valid @ModelAttribute("filters") @ParameterObject ReviewTaskListRequest request,
             @RequestBody ReviewTaskListRequest.Filters body,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        log.info("Start listing review tasks. userId={}, hasQuery={}, vendor_ids={}, date_from={}, date_to={}, status={}, page={}, page_size={}",
+            jwt == null ? null : jwt.getClaims().get("userId"),
+            body.q() != null && !body.q().isBlank(), body.vendor_ids(), request.getDate_from(),
+            request.getDate_to(), request.getStatus(), request.getPage(), request.getPage_size());
         Long userId = readUserId(jwt);
         UserRole role = readRole(jwt);
-        log.info("Received review-task list request. userId={}, role={}", userId, role);
         request.setQ(body.q());
         request.setVendor_ids(body.vendor_ids());
         var response = reviewTaskService.listReviewTasks(request, userId, role);
-        log.info("Review-task list request completed. userId={}, role={}", userId, role);
         return BaseResponse.success(response);
     }
 
     /** Binds date, status and pagination from the URL while text and supplier selections come from JSON. */
     @InitBinder("filters")
     public void bindQueryFilters(WebDataBinder binder) {
-        log.debug("Binding review date, status and pagination query filters");
+        log.info("Start binding review filters.");
         binder.setAllowedFields("date_from", "date_to", "status", "page", "page_size");
     }
 
     /** Reads the authenticated database user ID embedded in an application-issued JWT. */
     private Long readUserId(Jwt jwt) {
+        log.info("Start reading the caller ID.");
         Object userIdClaim = jwt.getClaim("userId");
         if (userIdClaim instanceof Number number) {
             return number.longValue();
         }
-        log.error("Authenticated token does not contain a numeric userId claim. subject={}", jwt.getSubject());
         throw new IllegalStateException("Authenticated token does not contain a valid userId");
     }
 
     /** Reads the application role embedded in an application-issued JWT. */
     private UserRole readRole(Jwt jwt) {
+        log.info("Start reading the caller role.");
         String roleClaim = jwt.getClaimAsString("role");
         try {
             return UserRole.valueOf(roleClaim);
         } catch (IllegalArgumentException | NullPointerException exception) {
-            log.error("Authenticated token does not contain a valid role claim. subject={}", jwt.getSubject());
             throw new IllegalStateException("Authenticated token does not contain a valid role");
         }
     }

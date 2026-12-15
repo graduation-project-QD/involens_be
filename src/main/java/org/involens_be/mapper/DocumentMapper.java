@@ -25,6 +25,8 @@ import java.time.ZoneOffset;
 
 @Mapper(componentModel = "spring")
 public interface DocumentMapper {
+    org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(DocumentMapper.class);
+
 
     /** Maps document metadata, its stored error message and uploader display name to a document list item. */
     @Mapping(target = "uploadedByName", source = "uploaderName")
@@ -58,7 +60,7 @@ public interface DocumentMapper {
 
     /** Exposes original AI warnings without altering their codes, targets or additional metadata. */
     default List<?> toWarnings(Map<String, Object> rawJson) {
-        org.slf4j.LoggerFactory.getLogger(DocumentMapper.class).debug("Mapping original AI review warnings");
+        LOG.info("Start mapping extraction warnings.");
         if (rawJson != null && rawJson.get("data") instanceof Map<?, ?> data
                 && data.get("warnings") instanceof List<?> warnings) {
             return warnings;
@@ -68,7 +70,7 @@ public interface DocumentMapper {
 
     /** Groups evidence by original header and zero-based line paths so the review screen can highlight AI regions. */
     default Map<String, List<Object>> toPolygons(Map<String, Object> rawJson) {
-        org.slf4j.LoggerFactory.getLogger(DocumentMapper.class).debug("Mapping AI evidence polygons");
+        LOG.info("Start mapping evidence polygons.");
         Map<String, List<Object>> polygons = new LinkedHashMap<>();
         if (rawJson == null || !(rawJson.get("data") instanceof Map<?, ?> data)) {
             return polygons;
@@ -88,7 +90,7 @@ public interface DocumentMapper {
 
     /** Copies all available evidence polygons for each field while retaining the AI coordinate values. */
     default void appendFieldPolygons(Map<?, ?> fields, String prefix, Map<String, List<Object>> polygons) {
-        org.slf4j.LoggerFactory.getLogger(DocumentMapper.class).debug("Collecting AI field evidence. prefix={}", prefix);
+        LOG.info("Start collecting field polygons.");
         for (var entry : fields.entrySet()) {
             if (!(entry.getKey() instanceof String name) || !(entry.getValue() instanceof Map<?, ?> field)
                     || !(field.get("evidence") instanceof List<?> evidence)) {
@@ -117,21 +119,25 @@ public interface DocumentMapper {
 
     /** Builds the public uploader representation used in a document detail response. */
     default DocumentUploaderResponse toUploaderResponse(Long uploaderId, String uploaderName) {
+        LOG.info("Start mapping uploader details.");
         return DocumentUploaderResponse.builder().id(uploaderId).fullName(uploaderName).build();
     }
 
     /** Converts a persisted timestamp to UTC while preserving a missing timestamp. */
     default OffsetDateTime toUtc(OffsetDateTime timestamp) {
+        LOG.info("Start converting a timestamp to UTC.");
         return timestamp == null ? null : timestamp.withOffsetSameInstant(ZoneOffset.UTC);
     }
 
     /** Treats database extraction timestamps as UTC and exposes them with an explicit UTC offset. */
     default OffsetDateTime toUtc(LocalDateTime timestamp) {
+        LOG.info("Start converting a timestamp to UTC.");
         return timestamp == null ? null : timestamp.atOffset(ZoneOffset.UTC);
     }
 
     /** Returns the UTC upload time only for documents successfully stored in object storage. */
     default OffsetDateTime toSuccessfulUploadTime(DocumentEntity document) {
+        LOG.info("Start mapping the upload time.");
         return document.getUploadStatus() == UploadStatus.UPLOADED ? toUtc(document.getUploadedAt()) : null;
     }
 }

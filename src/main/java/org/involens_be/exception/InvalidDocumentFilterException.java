@@ -7,6 +7,6 @@ public class InvalidDocumentFilterException extends RuntimeException {
     /** Reports invalid document search inputs without querying stored documents. */
     public InvalidDocumentFilterException(String message) {
         super(message);
-        log.warn("Document search validation failed: {}", message);
+        log.info("Start initializing the invalid document filter exception.");
     }
 }

@@ -8,6 +8,6 @@ public class NoInvoicesToExportException extends RuntimeException {
     /** Reports an empty export selection so the frontend can display an alert. */
     public NoInvoicesToExportException() {
         super("Không có hóa đơn nào phù hợp với bộ lọc trong khoảng ngày bạn chọn.");
-        log.warn("Invoice export selection contains no visible invoices");
+        log.info("Start initializing the no invoices to export exception.");
     }
 }

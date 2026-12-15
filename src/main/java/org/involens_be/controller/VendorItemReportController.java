@@ -38,9 +38,11 @@ public class VendorItemReportController {
     public BaseResponse<VendorItemReportResponse> report(
             @ModelAttribute @ParameterObject VendorItemReportRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
-        log.info("Received supplier item report request. vendorId={}", request.getVendorId());
+        log.info("Start retrieving the vendor item report. userId={}, vendorId={}, dateFrom={}, dateTo={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), request.getVendorId(),
+            request.getDateFrom() == null ? null : request.getDateFrom().replaceAll("[\\r\\n]", ""),
+            request.getDateTo() == null ? null : request.getDateTo().replaceAll("[\\r\\n]", ""));
         var result = service.report(request, readUserId(jwt), readRole(jwt));
-        log.info("Returning supplier item report. items={}", result.totalItems());
         return BaseResponse.success(result);
     }
 
@@ -52,9 +54,11 @@ public class VendorItemReportController {
     public ResponseEntity<byte[]> excel(
             @ModelAttribute @ParameterObject VendorItemReportRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
-        log.info("Received supplier item Excel request. vendorId={}", request.getVendorId());
+        log.info("Start exporting the vendor item report. userId={}, vendorId={}, dateFrom={}, dateTo={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), request.getVendorId(),
+            request.getDateFrom() == null ? null : request.getDateFrom().replaceAll("[\\r\\n]", ""),
+            request.getDateTo() == null ? null : request.getDateTo().replaceAll("[\\r\\n]", ""));
         byte[] bytes = service.exportExcel(request, readUserId(jwt), readRole(jwt));
-        log.info("Returning supplier item Excel attachment. bytes={}", bytes.length);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"vendor-items.xlsx\"")
@@ -63,22 +67,20 @@ public class VendorItemReportController {
 
     /** Reads the trusted uploader identifier used to restrict non-manager report access. */
     private Long readUserId(Jwt jwt) {
-        log.debug("Reading supplier report caller identifier");
+        log.info("Start reading the caller ID.");
         Object value = jwt.getClaim("userId");
         if (value instanceof Number number) {
             return number.longValue();
         }
-        log.error("Supplier report token has no numeric userId");
         throw new IllegalStateException("Authenticated token does not contain a valid userId");
     }
 
     /** Reads the trusted application role that determines whether all uploads are visible. */
     private UserRole readRole(Jwt jwt) {
-        log.debug("Reading supplier report caller role");
+        log.info("Start reading the caller role.");
         try {
             return UserRole.valueOf(jwt.getClaimAsString("role"));
         } catch (IllegalArgumentException | NullPointerException exception) {
-            log.error("Supplier report token has no valid role", exception);
             throw new IllegalStateException("Authenticated token does not contain a valid role", exception);
         }
     }

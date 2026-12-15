@@ -44,7 +44,7 @@ public class AiExtractionResultService {
     /** Saves one outcome atomically; invalid envelopes and database failures propagate to queue retry. */
     @Transactional
     public void saveResult(String message) {
-        log.info("Starting AI result persistence");
+        log.info("Start saving extraction results.");
         Map<String, Object> raw = readRawMessage(message);
         AiExtractionResultMessage outcome = gson.fromJson(message, AiExtractionResultMessage.class);
         validateOutcome(outcome);
@@ -52,8 +52,6 @@ public class AiExtractionResultService {
         DocumentEntity document = documentRepository.findByIdForExtractionUpdate(data.getId())
                 .orElseThrow(() -> new IllegalArgumentException("AI result document does not exist"));
         if (document.getCurrentState() != DocumentState.PROCESSING) {
-            log.info("Ignoring AI result for document outside processing state. documentId={}, state={}",
-                    document.getId(), document.getCurrentState());
             return;
         }
         ExtractionResultEntity result = extractionResultRepository.findByDocumentId(document.getId())
@@ -70,7 +68,6 @@ public class AiExtractionResultService {
             result.setErrorMessage(outcome.getError().getMessage());
             document.setCurrentState(DocumentState.EXTRACT_FAILED);
             extractionResultRepository.save(result);
-            log.info("Stored AI extraction failure. documentId={}, code={}", document.getId(), result.getErrorCode());
         } else {
             saveSuccessfulOutcome(document, result, data);
         }
@@ -79,12 +76,11 @@ public class AiExtractionResultService {
         documentRepository.save(document);
         notifications.recordOutcome(document);
         statusNotifications.afterCommit(document, DocumentState.PROCESSING);
-        log.info("AI result persisted. documentId={}, state={}", document.getId(), document.getCurrentState());
     }
 
     /** Reads the complete message independently of DTO fields so unknown fields and explicit nulls survive. */
     private Map<String, Object> readRawMessage(String message) {
-        log.debug("Reading original AI result JSON");
+        log.info("Start reading the extraction message.");
         try {
             // Local reader preserves integer and decimal precision without changing application JSON configuration.
             ObjectMapper reader = new ObjectMapper()
@@ -96,17 +92,15 @@ public class AiExtractionResultService {
             }
             return raw;
         } catch (JsonProcessingException exception) {
-            log.warn("AI result is not a valid JSON object", exception);
             throw new IllegalArgumentException("Invalid AI result JSON", exception);
         }
     }
 
     /** Rejects outcomes that cannot be linked or whose success/review envelope contradicts the agreed contract. */
     private void validateOutcome(AiExtractionResultMessage outcome) {
-        log.debug("Validating AI result envelope");
+        log.info("Start validating the extraction outcome.");
         if (outcome == null || outcome.getData() == null || outcome.getData().getId() == null
                 || outcome.getStatus() == null || (outcome.getStatus() != 0 && outcome.getStatus() != 1)) {
-            log.warn("AI result envelope is missing a document ID or supported status");
             throw new IllegalArgumentException("AI result requires document ID and status 0 or 1");
         }
         if (outcome.getStatus() == 1) {
@@ -121,14 +115,13 @@ public class AiExtractionResultService {
                 || data.getCurrency() == null || data.getCurrency().isBlank()
                 || data.getNeedsReview() == null || data.getWarnings() == null
                 || data.getNeedsReview() != !data.getWarnings().isEmpty()) {
-            log.warn("AI success envelope has missing fields or inconsistent review flags");
             throw new IllegalArgumentException("Invalid AI success envelope or review flag");
         }
     }
 
     /** Maps available invoice values, records conversion failures and creates one pending review task if needed. */
     private void saveSuccessfulOutcome(DocumentEntity document, ExtractionResultEntity result, ExtractionData data) {
-        log.info("Mapping successful AI result. documentId={}", document.getId());
+        log.info("Start saving a successful extraction.");
         List<String> errors = new ArrayList<>();
         BigDecimal confidence = data.getOverallConfidence();
         if (confidence == null || confidence.signum() < 0 || confidence.compareTo(BigDecimal.ONE) > 0) {
@@ -153,7 +146,6 @@ public class AiExtractionResultService {
         if (!errors.isEmpty()) {
             result.setErrorCode("AI_RESULT_MAPPING_FAILED");
             result.setErrorMessage(String.join("; ", errors));
-            log.warn("AI result requires review due to mapping failures. documentId={}, errors={}", document.getId(), errors);
         }
         ExtractionResultEntity savedResult = extractionResultRepository.save(result);
         invoice.setExtractionResultId(savedResult.getId());
@@ -172,14 +164,12 @@ public class AiExtractionResultService {
             }
             reviewTaskRepository.save(ReviewTaskEntity.builder().extractionResultId(savedResult.getId())
                     .status(ReviewStatus.PENDING).priority(0).reason(String.join("; ", reasons)).build());
-            log.info("Created pending review task. documentId={}", document.getId());
         }
-        log.info("AI invoice mapping completed. documentId={}, items={}, review={}", document.getId(), items.size(), review);
     }
 
     /** Maps invoice lines independently so absent or unconvertible values remain null for human correction. */
     private List<InvoiceItemEntity> mapItems(List<LineItem> lines, List<String> errors) {
-        log.debug("Mapping AI invoice lines. count={}", lines.size());
+        log.info("Start mapping invoice items.");
         List<InvoiceItemEntity> items = new ArrayList<>();
         for (int index = 0; index < lines.size(); index++) {
             LineItem line = lines.get(index);
@@ -199,7 +189,7 @@ public class AiExtractionResultService {
 
     /** Returns found text, preserves absent values and records field-contract failures for review. */
     private String readField(FieldValue field, String path, List<String> errors) {
-        log.debug("Mapping AI field. path={}", path);
+        log.info("Start reading an extracted field.");
         if (field == null) {
             errors.add(path + ": missing field");
             return null;
@@ -218,7 +208,7 @@ public class AiExtractionResultService {
 
     /** Converts a recognized amount exactly to the database money precision, leaving failed values for review. */
     private BigDecimal readMoney(FieldValue field, String path, List<String> errors) {
-        log.debug("Converting AI amount. path={}", path);
+        log.info("Start parsing a monetary value.");
         String value = readField(field, path, errors);
         if (value == null) {
             return null;
@@ -230,7 +220,6 @@ public class AiExtractionResultService {
             }
             return amount;
         } catch (NumberFormatException | ArithmeticException exception) {
-            log.warn("AI amount cannot be mapped. path={}", path);
             errors.add(path + ": amount cannot be stored as decimal(18,2)");
             return null;
         }
@@ -238,7 +227,7 @@ public class AiExtractionResultService {
 
     /** Converts the recognized quantity to the existing finite Float storage type without inventing a missing value. */
     private Float readQuantity(FieldValue field, String path, List<String> errors) {
-        log.debug("Converting AI quantity. path={}", path);
+        log.info("Start parsing an item quantity.");
         String value = readField(field, path, errors);
         if (value == null) {
             return null;
@@ -251,7 +240,6 @@ public class AiExtractionResultService {
             }
             return converted;
         } catch (NumberFormatException exception) {
-            log.warn("AI quantity cannot be mapped. path={}", path);
             errors.add(path + ": quantity cannot be stored as a finite Float");
             return null;
         }
@@ -259,7 +247,7 @@ public class AiExtractionResultService {
 
     /** Extracts the invoice calendar date from the AI local timestamp, preserving the original timestamp in raw JSON. */
     private LocalDate readDate(FieldValue field, List<String> errors) {
-        log.debug("Converting AI invoice timestamp");
+        log.info("Start parsing an invoice date.");
         String value = readField(field, "fields.timestamp", errors);
         if (value == null) {
             return null;
@@ -267,7 +255,6 @@ public class AiExtractionResultService {
         try {
             return LocalDateTime.parse(value).toLocalDate();
         } catch (DateTimeParseException exception) {
-            log.warn("AI invoice timestamp cannot be mapped");
             errors.add("fields.timestamp: invalid local date-time");
             return null;
         }

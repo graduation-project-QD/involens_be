@@ -22,7 +22,7 @@ public class InvoiceCsvWriter {
 
     /** Exports the selected invoices in database batches as a UTF-8 CSV attachment with Vietnamese headers. */
     public byte[] write(IntFunction<List<InvoiceExportRow>> loadBatch) throws IOException {
-        log.info("Starting invoice CSV creation");
+        log.info("Start writing the invoice CSV.");
         try (ByteArrayOutputStream output = new ByteArrayOutputStream();
              OutputStreamWriter writer = new OutputStreamWriter(output, StandardCharsets.UTF_8)) {
             writer.write('\uFEFF');
@@ -34,19 +34,18 @@ public class InvoiceCsvWriter {
                 for (InvoiceExportRow invoice : batch) {
                     writeInvoice(writer, invoice, ++count);
                 }
-                log.debug("Invoice CSV batch written. batch={}, totalRows={}", batchIndex, count);
             }
             if (count == 0) {
                 throw new NoInvoicesToExportException();
             }
             writer.flush();
-            log.info("Invoice CSV created successfully. rows={}", count);
             return output.toByteArray();
         }
     }
 
     /** Writes one invoice summary, preserving missing values and escaping supplier text for CSV readers. */
     private void writeInvoice(OutputStreamWriter writer, InvoiceExportRow invoice, long ordinal) throws IOException {
+        log.info("Start writing an invoice row.");
         String[] values = {
                 Long.toString(ordinal),
                 invoice.invoiceDate() == null ? "" : DATE_FORMAT.format(invoice.invoiceDate()),
@@ -67,6 +66,5 @@ public class InvoiceCsvWriter {
             }
         }
         writer.write("\r\n");
-        log.trace("Invoice written to CSV. invoiceId={}, ordinal={}", invoice.id(), ordinal);
     }
 }

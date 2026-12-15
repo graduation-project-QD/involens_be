@@ -27,23 +27,21 @@ public class DocumentStatusNotificationService {
 
     /** Captures a new active document or changed state and defers delivery until its transaction commits. */
     public void afterCommit(DocumentEntity document, DocumentState previousState) {
-        log.debug("Preparing document status notification. documentId={}", document.getId());
+        log.info("Start scheduling a document status notification.");
         if (document.getStatus() != CommonStatus.ACTIVE || previousState == document.getCurrentState()) {
-            log.debug("Skipping inactive or unchanged document. documentId={}", document.getId());
             return;
         }
         DocumentStatusChangedEvent event = new DocumentStatusChangedEvent(document.getUploadedById(),
                 new DocumentStatusResponse(document.getId(), document.getCurrentState(),
                         document.getErrorCode(), document.getErrorMessage()));
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            log.error("Document status notification requires a persistence transaction. documentId={}", document.getId());
             throw new IllegalStateException("Document status notification requires transaction synchronization");
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             /** Sends the captured transition only when the document transaction has committed successfully. */
             @Override
             public void afterCommit() {
-                log.debug("Document status transaction committed. documentId={}", event.payload().documentId());
+                log.info("Start processing a committed status change.");
                 notifyCommitted(event);
             }
         });
@@ -51,7 +49,7 @@ public class DocumentStatusNotificationService {
 
     /** Sends an already committed snapshot to authorized live sessions, suppressing notification failures. */
     public void notifyCommitted(DocumentStatusChangedEvent event) {
-        log.debug("Sending committed document status. documentId={}", event.payload().documentId());
+        log.info("Start sending a committed status change.");
         try {
             TransactionTemplate transaction = new TransactionTemplate(transactionManager);
             transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -59,20 +57,17 @@ public class DocumentStatusNotificationService {
             Boolean active = transaction.execute(status -> documents.findByIdAndStatus(
                     event.payload().documentId(), CommonStatus.ACTIVE).isPresent());
             if (!Boolean.TRUE.equals(active)) {
-                log.debug("Skipping document no longer active. documentId={}", event.payload().documentId());
                 return;
             }
             for (String sessionId : sessions.recipients(event.ownerId())) {
                 try {
                     messagingTemplate.convertAndSendToUser(sessionId, "/queue/document-status", event.payload());
                 } catch (RuntimeException exception) {
-                    log.error("Document status delivery failed. documentId={}, sessionId={}",
-                            event.payload().documentId(), sessionId, exception);
+                    // Continue delivery to the remaining sessions.
                 }
             }
-            log.debug("Document status delivery completed. documentId={}", event.payload().documentId());
         } catch (RuntimeException exception) {
-            log.error("Committed document notification failed. documentId={}", event.payload().documentId(), exception);
+            // A failed notification cannot undo the committed transaction.
         }
     }
 }

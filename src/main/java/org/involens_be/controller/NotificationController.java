@@ -26,14 +26,16 @@ public class NotificationController {
     @GetMapping
     public BaseResponse<NotificationResponse.Listing> list(@AuthenticationPrincipal Jwt jwt,
             @RequestParam(defaultValue = "1") int page, @RequestParam(name = "page_size", defaultValue = "8") int pageSize) {
-        log.debug("Received notification list request");
+        log.info("Start listing notifications. userId={}, page={}, pageSize={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), page, pageSize);
         return BaseResponse.success(service.list(owner(jwt), page, pageSize));
     }
 
     /** Returns unread badge and outcome totals for the authenticated uploader. */
     @GetMapping("/summary")
     public BaseResponse<NotificationResponse.Summary> summary(@AuthenticationPrincipal Jwt jwt) {
-        log.debug("Received notification summary request");
+        log.info("Start retrieving the notification summary. userId={}",
+            jwt == null ? null : jwt.getClaims().get("userId"));
         return BaseResponse.success(service.summary(owner(jwt)));
     }
 
@@ -41,14 +43,16 @@ public class NotificationController {
     @GetMapping("/{id}/items")
     public BaseResponse<NotificationResponse.ItemListing> items(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id,
             @RequestParam(defaultValue = "1") int page, @RequestParam(name = "page_size", defaultValue = "8") int pageSize) {
-        log.debug("Received notification items request. notificationId={}", id);
+        log.info("Start listing notification items. userId={}, id={}, page={}, pageSize={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), id, page, pageSize);
         return BaseResponse.success(service.listItems(owner(jwt), id, page, pageSize));
     }
 
     /** Clears the selected entry's unread dot while keeping its history. */
     @PatchMapping("/{id}/read")
     public BaseResponse<Void> read(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
-        log.info("Received mark notification read request. notificationId={}", id);
+        log.info("Start marking a notification as read. userId={}, id={}",
+            jwt == null ? null : jwt.getClaims().get("userId"), id);
         service.markRead(owner(jwt), id);
         return BaseResponse.success(null);
     }
@@ -56,21 +60,22 @@ public class NotificationController {
     /** Clears all current unread dots and the badge without deleting notification history. */
     @PatchMapping("/read-all")
     public BaseResponse<Void> readAll(@AuthenticationPrincipal Jwt jwt) {
-        log.info("Received mark all notifications read request");
+        log.info("Start marking all notifications as read. userId={}",
+            jwt == null ? null : jwt.getClaims().get("userId"));
         service.markAllRead(owner(jwt));
         return BaseResponse.success(null);
     }
 
     /** Extracts the recipient from the verified token instead of accepting a client-selected user ID. */
     private Long owner(Jwt jwt) {
-        log.debug("Resolving notification caller from token");
+        log.info("Start identifying the notification owner.");
         return ((Number) jwt.getClaim("userId")).longValue();
     }
 
     /** Preserves the application's error envelope for notification validation and ownership failures. */
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<BaseResponse<Void>> handleNotificationError(ResponseStatusException exception) {
-        log.warn("Notification request rejected. status={}, reason={}", exception.getStatusCode(), exception.getReason());
+        log.info("Start handling a notification error.");
         return ResponseEntity.status(exception.getStatusCode()).body(BaseResponse.error(null,
                 exception.getStatusCode().value() == 404 ? "NOTIFICATION_NOT_FOUND" : "INVALID_NOTIFICATION_REQUEST",
                 exception.getReason()));
