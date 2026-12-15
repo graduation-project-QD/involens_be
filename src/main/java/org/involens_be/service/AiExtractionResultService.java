@@ -119,7 +119,10 @@ public class AiExtractionResultService {
         }
     }
 
-    /** Maps available invoice values, records conversion failures and creates one pending review task if needed. */
+    /**
+     * Maps available invoice values, records conversion failures and creates one pending review task if needed.
+     * A seller name that only resembles an existing vendor also requires review and leaves the invoice unlinked.
+     */
     private void saveSuccessfulOutcome(DocumentEntity document, ExtractionResultEntity result, ExtractionData data) {
         log.info("Start saving a successful extraction.");
         List<String> errors = new ArrayList<>();
@@ -140,16 +143,23 @@ public class AiExtractionResultService {
         invoice.setTotalAmount(readMoney(fields.getTotalCost(), "fields.total_cost", errors));
         invoice.setCurrency(data.getCurrency());
         List<InvoiceItemEntity> items = mapItems(data.getLineItems(), errors);
-        boolean review = data.getNeedsReview() || !errors.isEmpty();
+        var vendor = vendors.resolveExtractedVendor(invoice.getSellerName(), invoice.getTaxCode());
+        invoice.setVendorId(vendor.vendorId());
+        String similarVendorReason = vendor.similarVendorName() == null ? null
+                : "fields.seller: similar to existing vendor \"" + vendor.similarVendorName() + "\"";
+        boolean review = data.getNeedsReview() || !errors.isEmpty() || similarVendorReason != null;
         result.setHumanReviewRequired(review);
         result.setAiStatus(review ? AiStatus.REVIEW_REQUIRED : AiStatus.SUCCESS);
         if (!errors.isEmpty()) {
             result.setErrorCode("AI_RESULT_MAPPING_FAILED");
             result.setErrorMessage(String.join("; ", errors));
+        } else if (similarVendorReason != null) {
+            log.info("Seller name resembles an existing vendor; the extraction requires review.");
+            result.setErrorCode("VENDOR_NAME_SIMILAR");
+            result.setErrorMessage(similarVendorReason);
         }
         ExtractionResultEntity savedResult = extractionResultRepository.save(result);
         invoice.setExtractionResultId(savedResult.getId());
-        invoice.setVendorId(vendors.resolveVendorId(invoice.getSellerName(), invoice.getTaxCode()));
         InvoiceEntity savedInvoice = invoiceRepository.save(invoice);
         invoiceItemRepository.deleteAllByInvoiceId(savedInvoice.getId());
         for (InvoiceItemEntity item : items) {
@@ -159,6 +169,9 @@ public class AiExtractionResultService {
         document.setCurrentState(review ? DocumentState.REVIEW_REQUIRED : DocumentState.EXTRACT_SUCCESS);
         if (review) {
             List<String> reasons = new ArrayList<>(errors);
+            if (similarVendorReason != null) {
+                reasons.add(similarVendorReason);
+            }
             for (Warning warning : data.getWarnings()) {
                 reasons.add(gson.toJson(warning));
             }

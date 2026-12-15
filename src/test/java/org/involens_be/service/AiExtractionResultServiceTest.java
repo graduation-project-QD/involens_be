@@ -51,6 +51,8 @@ class AiExtractionResultServiceTest {
         service = new AiExtractionResultService(new GsonBuilder().excludeFieldsWithoutExposeAnnotation().create(),
                 documents, statusNotifications, notifications, results, invoices, items, tasks, vendors);
         document = DocumentEntity.builder().id(UUID.randomUUID()).currentState(DocumentState.PROCESSING).build();
+        lenient().when(vendors.resolveExtractedVendor(any(), any()))
+                .thenReturn(new VendorService.VendorResolution(null, null));
     }
 
     /** Builds a complete success message with one deliberately absent line price and unknown metadata. */
@@ -96,7 +98,8 @@ class AiExtractionResultServiceTest {
     void savesSuccessAndOriginalMessage() {
         log.info("Testing AI success and raw preservation");
         prepareSuccessPersistence();
-        when(vendors.resolveVendorId("Seller", null)).thenReturn(7L);
+        when(vendors.resolveExtractedVendor("Seller", null))
+                .thenReturn(new VendorService.VendorResolution(7L, null));
         service.saveResult(successMessage(false, "126000", "2020-08-15T09:13:16"));
         var invoiceCaptor = ArgumentCaptor.forClass(InvoiceEntity.class);
         verify(invoices).save(invoiceCaptor.capture());
@@ -134,6 +137,31 @@ class AiExtractionResultServiceTest {
         assertEquals(0, taskCaptor.getValue().getPriority());
         assertTrue(taskCaptor.getValue().getReason().contains("LOW_CONFIDENCE"));
         assertEquals(DocumentState.REVIEW_REQUIRED, document.getCurrentState());
+    }
+
+    /** Sends an otherwise clean extraction to review, without a supplier, when the seller resembles an existing one. */
+    @Test
+    void createsReviewTaskForSimilarVendorName() {
+        log.info("Testing review for a seller name similar to an existing vendor");
+        prepareSuccessPersistence();
+        when(vendors.resolveExtractedVendor("Seller", null))
+                .thenReturn(new VendorService.VendorResolution(null, "Sellers"));
+        service.saveResult(successMessage(false, "126000", "2020-08-15T09:13:16"));
+        var resultCaptor = ArgumentCaptor.forClass(ExtractionResultEntity.class);
+        verify(results).save(resultCaptor.capture());
+        assertEquals(AiStatus.REVIEW_REQUIRED, resultCaptor.getValue().getAiStatus());
+        assertTrue(resultCaptor.getValue().getHumanReviewRequired());
+        assertEquals("VENDOR_NAME_SIMILAR", resultCaptor.getValue().getErrorCode());
+        assertTrue(resultCaptor.getValue().getErrorMessage().contains("Sellers"));
+        var invoiceCaptor = ArgumentCaptor.forClass(InvoiceEntity.class);
+        verify(invoices).save(invoiceCaptor.capture());
+        assertNull(invoiceCaptor.getValue().getVendorId());
+        assertEquals("Seller", invoiceCaptor.getValue().getSellerName());
+        var taskCaptor = ArgumentCaptor.forClass(ReviewTaskEntity.class);
+        verify(tasks).save(taskCaptor.capture());
+        assertTrue(taskCaptor.getValue().getReason().contains("similar to existing vendor \"Sellers\""));
+        assertEquals(DocumentState.REVIEW_REQUIRED, document.getCurrentState());
+        assertEquals("VENDOR_NAME_SIMILAR", document.getErrorCode());
     }
 
     /** Keeps good fields and raw bad values while converting mapping failures into a reviewable outcome. */

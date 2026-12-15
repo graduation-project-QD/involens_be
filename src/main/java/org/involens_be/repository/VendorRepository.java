@@ -12,17 +12,24 @@ import java.util.List;
 public interface VendorRepository extends JpaRepository<VendorEntity, Long> {
     /**
      * Serializes supplier lookup and creation for one normalized seller name until the caller's
-     * transaction completes, so concurrent invoices cannot create duplicate suppliers.
+     * transaction completes, so concurrent invoices cannot create duplicate suppliers. The lock key
+     * uses the same normalization as {@link #findByNormalizedName(String)}.
      */
-    @Query(value = "select 1 from pg_advisory_xact_lock(hashtextextended(lower(trim(:name)), 1))",
+    @Query(value = "select 1 from pg_advisory_xact_lock(hashtextextended("
+            + "lower(btrim(regexp_replace(normalize(:name, NFC), '\\s+', ' ', 'g'))), 1))",
             nativeQuery = true)
     Integer acquireNameLock(@Param("name") String name);
 
     /**
-     * Finds suppliers whose names differ only in case or surrounding spaces, oldest first,
-     * so callers can tolerate legacy duplicates by reusing the first match.
+     * Finds suppliers whose names differ only in case, Unicode composition form, surrounding spaces
+     * or repeated inner whitespace, oldest first, so callers can tolerate legacy duplicates by
+     * reusing the first match.
      */
-    @Query("select v from VendorEntity v where lower(trim(v.name)) = lower(trim(:name)) order by v.id asc")
+    @Query(value = "select v.* from vendors v "
+            + "where lower(btrim(regexp_replace(normalize(v.name, NFC), '\\s+', ' ', 'g'))) "
+            + "= lower(btrim(regexp_replace(normalize(:name, NFC), '\\s+', ' ', 'g'))) "
+            + "order by v.id asc",
+            nativeQuery = true)
     List<VendorEntity> findByNormalizedName(@Param("name") String name);
 
     /** Lists each active supplier once when an eligible invoice belongs to the uploader. */
