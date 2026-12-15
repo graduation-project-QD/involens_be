@@ -8,6 +8,8 @@ import org.involens_be.service.ExportJobService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -23,10 +25,44 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+@lombok.extern.slf4j.Slf4j
 class ExportJobControllerTest {
 
     private ExportJobService service;
     private MockMvc mvc;
+
+    /** Checks the same filter naming rules on both download endpoints. */
+    @ParameterizedTest
+    @CsvSource({
+            ",,,,full",
+            "null,'',ALL,,full",
+            "2026-01-01,,,,from_2026-01-01",
+            ",2026-01-31,,,to_2026-01-31",
+            "2026-01-01,2026-01-31,ALL,,2026-01-01_to_2026-01-31",
+            ",,APPROVED,,approved",
+            ",,PENDING_REVIEW,,pending_review",
+            ",,,12,vendor_12",
+            ",,ALL,'12,15,20',vendor_12-15-20",
+            "2026-01-01,2026-01-31,APPROVED,12,2026-01-01_to_2026-01-31_approved_vendor_12"
+    })
+    void downloadsReflectActiveFilters(String from, String to, String state, String vendors, String suffix)
+            throws Exception {
+        log.debug("Checking invoice filenames for {}", suffix);
+        when(service.exportCsv(any(), anyLong(), any())).thenReturn(new byte[0]);
+        when(service.exportExcel(any(), anyLong(), any())).thenReturn(new byte[0]);
+        for (String endpoint : List.of("csv", "excel")) {
+            var request = post("/api/v1/export-jobs/" + endpoint);
+            if (from != null) request.param("dateFrom", from);
+            if (to != null) request.param("dateTo", to);
+            if (state != null) request.param("status", state);
+            if (vendors != null) request.param("vendorIds", vendors.split(","));
+            String extension = endpoint.equals("csv") ? ".csv" : ".xlsx";
+            mvc.perform(request).andExpect(status().isOk())
+                    .andExpect(header().string("Content-Disposition",
+                            "attachment; filename=\"invoices_" + suffix + extension + "\""));
+        }
+        log.debug("Verified both invoice filenames for {}", suffix);
+    }
 
     /** Binds multiple selected suppliers consistently for both downloads and their preview. */
     @Test
@@ -62,6 +98,7 @@ class ExportJobControllerTest {
     /** Returns CSV attachment bytes and binds the selected filters with the authenticated employee. */
     @Test
     void csvReturnsDownloadAndBindsFilters() throws Exception {
+        log.debug("Checking filtered CSV response");
         byte[] bytes = "\uFEFFSTT,Ngày hóa đơn\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         when(service.exportCsv(any(), eq(12L), eq(UserRole.EMPLOYEE))).thenAnswer(invocation -> {
             ExportPreviewRequest request = invocation.getArgument(0);
@@ -74,8 +111,10 @@ class ExportJobControllerTest {
                         .param("dateTo", "2026-09-30").param("status", "APPROVED"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentType("text/csv;charset=UTF-8"))
-                .andExpect(header().string("Content-Disposition", "attachment; filename=\"invoices.csv\""))
+                .andExpect(header().string("Content-Disposition",
+                        "attachment; filename=\"invoices_2026-09-01_to_2026-09-30_approved.csv\""))
                 .andExpect(content().bytes(bytes));
+        log.debug("Verified filtered CSV response");
     }
 
     /** Reports an empty CSV selection through the existing JSON error envelope. */
@@ -111,6 +150,7 @@ class ExportJobControllerTest {
     /** Returns attachment bytes and passes the preview selection and authenticated scope to the service. */
     @Test
     void excelReturnsDownloadAndBindsFilters() throws Exception {
+        log.debug("Checking filtered Excel response");
         byte[] bytes = new byte[]{80, 75, 3, 4};
         when(service.exportExcel(any(), eq(12L), eq(UserRole.EMPLOYEE))).thenAnswer(invocation -> {
             ExportPreviewRequest request = invocation.getArgument(0);
@@ -123,8 +163,10 @@ class ExportJobControllerTest {
                         .param("dateTo", "2026-09-30").param("status", "APPROVED"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-                .andExpect(header().string("Content-Disposition", "attachment; filename=\"invoices.xlsx\""))
+                .andExpect(header().string("Content-Disposition",
+                        "attachment; filename=\"invoices_2026-09-01_to_2026-09-30_approved.xlsx\""))
                 .andExpect(content().bytes(bytes));
+        log.debug("Verified filtered Excel response");
     }
 
     /** Provides a JSON message the frontend can display as an alert for an empty export selection. */

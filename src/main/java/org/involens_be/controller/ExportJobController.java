@@ -25,6 +25,10 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
+import java.util.Locale;
+import java.util.StringJoiner;
+import java.util.stream.Collectors;
+
 @Slf4j (topic = "EXPORT-JOB-CONTROLLER")
 @RestController
 @RequestMapping("/api/v1/export-jobs")
@@ -57,9 +61,11 @@ public class ExportJobController {
         Long userId = readUserId(jwt);
         UserRole role = readRole(jwt);
         byte[] csv = exportJobService.exportCsv(request, userId, role);
+        String disposition = downloadDisposition(request, "csv");
+        log.info("CSV download ready. bytes={}", csv.length);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"invoices.csv\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                 .contentLength(csv.length)
                 .body(csv);
     }
@@ -87,11 +93,38 @@ public class ExportJobController {
         Long userId = readUserId(jwt);
         UserRole role = readRole(jwt);
         byte[] workbook = exportJobService.exportExcel(request, userId, role);
+        String disposition = downloadDisposition(request, "xlsx");
+        log.info("Excel download ready. bytes={}", workbook.length);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"invoices.xlsx\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                 .contentLength(workbook.length)
                 .body(workbook);
+    }
+
+    /** Names the attachment using only active filters after the service has validated the dates. */
+    private String downloadDisposition(ExportPreviewRequest request, String extension) {
+        log.debug("Building invoice attachment header. format={}", extension);
+        StringJoiner filters = new StringJoiner("_");
+        String from = request.getDateFrom();
+        String to = request.getDateTo();
+        boolean hasFrom = from != null && !from.isBlank() && !"null".equalsIgnoreCase(from);
+        boolean hasTo = to != null && !to.isBlank() && !"null".equalsIgnoreCase(to);
+        if (hasFrom) {
+            filters.add(hasTo ? from : "from_" + from);
+        }
+        if (hasTo) {
+            filters.add("to_" + to);
+        }
+        if (request.getStatus() != null && request.getStatus() != ExportPreviewRequest.Status.ALL) {
+            filters.add(request.getStatus().name().toLowerCase(Locale.ROOT));
+        }
+        if (request.getVendorIds() != null && !request.getVendorIds().isEmpty()) {
+            filters.add("vendor_" + request.getVendorIds().stream()
+                    .map(String::valueOf).collect(Collectors.joining("-")));
+        }
+        log.debug("Invoice attachment header prepared. filtered={}", filters.length() > 0);
+        return "attachment; filename=\"invoices_" + filters.setEmptyValue("full") + "." + extension + "\"";
     }
 
     /** Returns invoice counts that let the authenticated user review an export selection. */

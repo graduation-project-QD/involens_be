@@ -14,8 +14,12 @@ public interface NotificationRepository extends JpaRepository<NotificationEntity
     @Query(value = "select 1 from pg_advisory_xact_lock(hashtextextended('notification:' || cast(:owner as text), 0))", nativeQuery = true)
     Integer lockOwner(@Param("owner") Long owner);
 
-    /** Finds the current unread visible group into which an uploader's outcome can be merged. */
-    Optional<NotificationEntity> findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(Long owner, NotificationType type);
+    /** Checks for a duplicate file outcome in unread entries, including legacy groups. */
+    @Query("select count(n) > 0 from NotificationEntity n where n.recipientId = :owner and n.type = :type "
+            + "and n.visible = true and n.readAt is null and n.id in "
+            + "(select i.notificationId from NotificationItemEntity i where i.sourceId = :source and i.active = true)")
+    boolean existsUnreadSource(@Param("owner") Long owner, @Param("type") NotificationType type,
+                               @Param("source") UUID source);
 
     /** Lists the uploader's visible history, including read entries. */
     Page<NotificationEntity> findByRecipientIdAndVisibleTrue(Long owner, Pageable page);

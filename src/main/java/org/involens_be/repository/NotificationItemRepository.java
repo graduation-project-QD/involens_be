@@ -7,8 +7,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.*;
 
 public interface NotificationItemRepository extends JpaRepository<NotificationItemEntity, UUID> {
-    /** Prevents counting the same document twice in an unread group. */
-    boolean existsByNotificationIdAndSourceId(UUID notificationId, UUID sourceId);
+    /** Loads file details for all single-file entries on the current page. */
+    List<NotificationItemEntity> findByNotificationIdInAndActiveTrue(Collection<UUID> notificationIds);
 
     /** Locates the outstanding review contribution when its document is approved. */
     Optional<NotificationItemEntity> findByNotificationIdAndDocumentIdAndActiveTrue(UUID notificationId, UUID documentId);

@@ -17,7 +17,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
 
-/** Maintains durable uploader-only notifications, merging only visible unread entries. */
+/** Maintains durable uploader-only notifications, one per file outcome. */
 @Service @RequiredArgsConstructor @Slf4j
 public class NotificationService {
     private final NotificationRepository notifications;
@@ -95,32 +95,40 @@ public class NotificationService {
                 "UPLOAD_ROLLED_BACK", "Lần tải lên thất bại. Vui lòng tải lại tài liệu."));
     }
 
-    /** Adds one unique file to an unread group while the uploader's transaction lock is held. */
+    /** Creates one entry per unique unread file outcome while the uploader's transaction lock is held. */
     private void add(Long owner, NotificationType type, UUID sourceId, UUID documentId,
                      String filename, String errorCode, String errorMessage) {
-        log.info("Start adding a notification.");
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        NotificationEntity notification = notifications.findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(owner, type)
-                .orElseGet(() -> notifications.save(NotificationEntity.builder().recipientId(owner).type(type)
-                        .visible(true).createdAt(now).updatedAt(now).build()));
-        if (items.existsByNotificationIdAndSourceId(notification.getId(), sourceId)) {
+        log.info("Recording file notification. source={} type={}", sourceId, type);
+        if (notifications.existsUnreadSource(owner, type, sourceId)) {
+            log.debug("Skipping duplicate unread outcome. source={} type={}", sourceId, type);
             return;
         }
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        NotificationEntity notification = notifications.save(NotificationEntity.builder()
+                .recipientId(owner).type(type).itemCount(1).visible(true).createdAt(now).updatedAt(now).build());
         items.save(NotificationItemEntity.builder().notificationId(notification.getId()).sourceId(sourceId)
                 .documentId(documentId).filename(filename).errorCode(errorCode).errorMessage(errorMessage)
                 .active(true).createdAt(now).build());
-        notification.setItemCount(notification.getItemCount() + 1);
-        notification.setUpdatedAt(now);
-        notifications.save(notification);
         push.afterCommit(owner, notification.getId());
+        log.info("Registered file notification. id={}", notification.getId());
     }
 
-    /** Returns visible bell history, newest activity first, scoped strictly to the JWT owner. */
+    /** Lists visible entries newest first, attaching file details only for single-file entries. */
     @Transactional(readOnly = true)
     public NotificationResponse.Listing list(Long owner, int page, int pageSize) {
         log.info("Start listing notifications.");
         var result = notifications.findByRecipientIdAndVisibleTrue(owner, pagination(page, pageSize));
-        return new NotificationResponse.Listing(result.map(this::response).getContent(), result.getTotalElements(), page, pageSize);
+        var ids = result.getContent().stream().filter(entry -> entry.getItemCount() == 1)
+                .map(NotificationEntity::getId).toList();
+        Map<UUID, NotificationItemEntity> files = new HashMap<>();
+        if (!ids.isEmpty()) {
+            for (var file : items.findByNotificationIdInAndActiveTrue(ids)) {
+                files.put(file.getNotificationId(), file);
+            }
+        }
+        var entries = result.map(entry -> response(entry, files.get(entry.getId()))).getContent();
+        log.debug("Listed {} notifications with {} file details", entries.size(), files.size());
+        return new NotificationResponse.Listing(entries, result.getTotalElements(), page, pageSize);
     }
 
     /** Returns unread group count for the red badge and unread file totals for each outcome. */
@@ -190,10 +198,11 @@ public class NotificationService {
         return PageRequest.of(page - 1, pageSize, Sort.by(Sort.Direction.DESC, "updatedAt", "id"));
     }
 
-    /** Maps a persisted group to the bell contract with an explicit read flag and file count. */
-    private NotificationResponse response(NotificationEntity notification) {
-        log.info("Start mapping a notification.");
+    /** Includes an optional file link while preserving legacy group counts. */
+    private NotificationResponse response(NotificationEntity notification, NotificationItemEntity file) {
+        log.debug("Mapping notification. id={} singleFile={}", notification.getId(), file != null);
         return new NotificationResponse(notification.getId(), notification.getType(), notification.getItemCount(),
-                notification.getReadAt() != null, notification.getReadAt(), notification.getCreatedAt(), notification.getUpdatedAt());
+                notification.getReadAt() != null, notification.getReadAt(), notification.getCreatedAt(), notification.getUpdatedAt(),
+                file == null ? null : file.getFilename(), file == null ? null : file.getDocumentId());
     }
 }

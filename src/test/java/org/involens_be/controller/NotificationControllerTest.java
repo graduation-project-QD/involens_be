@@ -46,7 +46,8 @@ class NotificationControllerTest {
         log.info("Testing notification JSON list and summary contract");
         var now = OffsetDateTime.now();
         when(service.list(12L, 1, 8)).thenReturn(new NotificationResponse.Listing(List.of(
-                new NotificationResponse(UUID.randomUUID(), NotificationType.SUCCESS, 8, false, null, now, now)), 1, 1, 8));
+                new NotificationResponse(UUID.randomUUID(), NotificationType.SUCCESS, 8, false, null, now, now,
+                        null, null)), 1, 1, 8));
         when(service.summary(12L)).thenReturn(new NotificationResponse.Summary(1, 8, 0, 0));
         mvc.perform(get("/api/v1/notifications?recipientId=99"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value(0))

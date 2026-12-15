@@ -45,28 +45,46 @@ class NotificationServiceTest {
                 .visible(true).itemCount(count).createdAt(now).updatedAt(now).build();
     }
 
-    /** Merges new documents under the same unread ID and deduplicates repeated contributions. */
-    @Test void mergesUnreadDocumentsWithoutDoubleCounting() {
-        log.info("Testing grouped unique-document counts");
-        var group = group(NotificationType.SUCCESS, 2);
-        when(notifications.findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(12L, NotificationType.SUCCESS))
-                .thenReturn(Optional.of(group));
-        when(items.existsByNotificationIdAndSourceId(group.getId(), document.getId())).thenReturn(false, true);
+    /** Keeps two files separate and ignores repeated unread outcomes. */
+    @Test void separatesFilesAndSkipsDuplicates() {
+        log.info("Testing per-file outcomes");
+        var first = group(NotificationType.SUCCESS, 1);
+        var second = group(NotificationType.SUCCESS, 1);
+        when(notifications.save(any())).thenReturn(first, second);
+        when(notifications.existsUnreadSource(12L, NotificationType.SUCCESS, document.getId())).thenReturn(false, true);
         service.recordOutcome(document);
         service.recordOutcome(document);
-        assertEquals(3, group.getItemCount());
-        verify(items).save(argThat(item -> document.getId().equals(item.getDocumentId())));
-        verify(push).afterCommit(12L, group.getId());
-        InOrder order = inOrder(notifications);
-        order.verify(notifications).lockOwner(12L);
-        order.verify(notifications).findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(12L, NotificationType.SUCCESS);
+        document.setId(UUID.randomUUID());
+        document.setOriginalFilename("second.png");
+        service.recordOutcome(document);
+        verify(notifications, times(2)).save(argThat(n -> n.getItemCount() == 1));
+        verify(items).save(argThat(i -> first.getId().equals(i.getNotificationId()) && "invoice.jpg".equals(i.getFilename())));
+        verify(items).save(argThat(i -> second.getId().equals(i.getNotificationId()) && "second.png".equals(i.getFilename())));
+        verify(push).afterCommit(12L, first.getId());
+        verify(push).afterCommit(12L, second.getId());
+    }
+
+    /** Exposes a file link only for the single-file entry in mixed history. */
+    @Test void listsMixedHistory() {
+        log.info("Testing file details and legacy groups");
+        var single = group(NotificationType.REVIEW_REQUIRED, 1);
+        var legacy = group(NotificationType.SUCCESS, 3);
+        when(notifications.findByRecipientIdAndVisibleTrue(eq(12L), any()))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(single, legacy)));
+        when(items.findByNotificationIdInAndActiveTrue(List.of(single.getId()))).thenReturn(List.of(
+                NotificationItemEntity.builder().notificationId(single.getId()).filename("abc.png")
+                        .documentId(document.getId()).build()));
+        var entries = service.list(12L, 1, 10).items();
+        assertEquals("abc.png", entries.get(0).filename());
+        assertEquals(document.getId(), entries.get(0).documentId());
+        assertNull(entries.get(1).filename());
+        assertNull(entries.get(1).documentId());
+        assertEquals(3, entries.get(1).count());
     }
 
     /** Creates a new unread entry when previously read history is no longer eligible for grouping. */
     @Test void createsNewUnreadGroupAfterReadBoundary() {
         log.info("Testing new group after read boundary");
-        when(notifications.findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(12L, NotificationType.SUCCESS))
-                .thenReturn(Optional.empty());
         when(notifications.save(any())).thenAnswer(invocation -> {
             NotificationEntity result = invocation.getArgument(0);
             if (result.getId() == null) result.setId(UUID.randomUUID());
@@ -74,7 +92,7 @@ class NotificationServiceTest {
         });
         service.recordOutcome(document);
         ArgumentCaptor<NotificationEntity> saved = ArgumentCaptor.forClass(NotificationEntity.class);
-        verify(notifications, times(2)).save(saved.capture());
+        verify(notifications, times(1)).save(saved.capture());
         assertEquals(1, saved.getValue().getItemCount());
         assertNull(saved.getValue().getReadAt());
         assertTrue(saved.getValue().isVisible());
@@ -89,18 +107,16 @@ class NotificationServiceTest {
         verifyNoInteractions(notifications, items, push);
     }
 
-    /** Uses the shared failure group for upload validation, dispatch and extraction failures. */
+    /** Creates separate entries for upload validation, dispatch and extraction failures. */
     @ParameterizedTest @EnumSource(value = DocumentState.class, names = {"UPLOADED_FAILED", "PENDING_FAILURE", "EXTRACT_FAILED"})
     void recordsFailureDetails(DocumentState state) {
         log.info("Testing failure outcome. state={}", state);
         document.setCurrentState(state);
         document.setErrorCode("FAILED");
         document.setErrorMessage("Please retry");
-        var group = group(NotificationType.FAILURE, 0);
-        when(notifications.findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(12L, NotificationType.FAILURE))
-                .thenReturn(Optional.of(group));
+        when(notifications.save(any())).thenReturn(group(NotificationType.FAILURE, 1));
         service.recordOutcome(document);
-        assertEquals(1, group.getItemCount());
+        verify(notifications).save(argThat(n -> n.getType() == NotificationType.FAILURE && n.getItemCount() == 1));
         verify(items).save(argThat(item -> "FAILED".equals(item.getErrorCode()) && "Please retry".equals(item.getErrorMessage())));
     }
 
@@ -117,23 +133,23 @@ class NotificationServiceTest {
         assertFalse(group.isVisible());
         assertFalse(item.isActive());
         assertNotNull(group.getReadAt());
-        verify(notifications, never()).findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(anyLong(), any());
+        verify(notifications, never()).existsUnreadSource(anyLong(), any(), any());
         verify(push).afterCommit(12L, group.getId());
     }
 
-    /** Another reviewer moves one contribution from pending review to the uploader's success group. */
+    /** Another reviewer moves one contribution from pending review to a separate success entry. */
     @Test void otherReviewerReducesReviewAndAddsSuccess() {
         log.info("Testing another user's approval notification");
         var review = group(NotificationType.REVIEW_REQUIRED, 3);
-        var success = group(NotificationType.SUCCESS, 4);
+        var success = group(NotificationType.SUCCESS, 1);
+        when(notifications.save(any())).thenReturn(review, success);
         when(notifications.findContaining(12L, NotificationType.REVIEW_REQUIRED, document.getId())).thenReturn(List.of(review));
         when(items.findByNotificationIdAndDocumentIdAndActiveTrue(review.getId(), document.getId()))
                 .thenReturn(Optional.of(NotificationItemEntity.builder().active(true).build()));
-        when(notifications.findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(12L, NotificationType.SUCCESS)).thenReturn(Optional.of(success));
         service.recordApproval(document, DocumentState.REVIEW_REQUIRED, 99L);
         assertEquals(2, review.getItemCount());
         assertTrue(review.isVisible());
-        assertEquals(5, success.getItemCount());
+        verify(items).save(argThat(i -> success.getId().equals(i.getNotificationId())));
         verify(push).afterCommit(12L, review.getId());
         verify(push).afterCommit(12L, success.getId());
     }
@@ -215,25 +231,23 @@ class NotificationServiceTest {
         verifyNoInteractions(notifications, items, push);
     }
 
-    /** A committed dispatch failure includes the standard failure reason and shares the failure group. */
+    /** A committed dispatch failure includes the standard failure reason in its own entry. */
     @Test void dispatchFailureRecordsOutcome() {
         log.info("Testing dispatch failure transaction contents");
         when(documents.updateDispatchStateIfMatching(document.getId(), DocumentState.UPLOADED, DocumentState.PENDING_FAILURE,
                 ExtractionMessageService.DISPATCH_FAILED_CODE, ExtractionMessageService.DISPATCH_FAILED_MESSAGE)).thenReturn(1);
-        var group = group(NotificationType.FAILURE, 1);
-        when(notifications.findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(12L, NotificationType.FAILURE)).thenReturn(Optional.of(group));
+        when(notifications.save(any())).thenReturn(group(NotificationType.FAILURE, 1));
         assertEquals(1, service.recordDispatch(document, DocumentState.PENDING_FAILURE));
-        assertEquals(2, group.getItemCount());
+        verify(notifications).save(argThat(n -> n.getItemCount() == 1));
         verify(items).save(argThat(item -> ExtractionMessageService.DISPATCH_FAILED_CODE.equals(item.getErrorCode())));
     }
 
     /** A rolled-back upload contributes filenames without inventing nonexistent document IDs. */
     @Test void uploadRollbackRetainsFilesWithoutDocumentLinks() {
         log.info("Testing rolled-back upload notification files");
-        var group = group(NotificationType.FAILURE, 0);
-        when(notifications.findByRecipientIdAndTypeAndReadAtIsNullAndVisibleTrue(12L, NotificationType.FAILURE)).thenReturn(Optional.of(group));
+        when(notifications.save(any())).thenReturn(group(NotificationType.FAILURE, 1));
         service.recordUploadRollback(12L, Map.of(UUID.randomUUID(), "one.jpg", UUID.randomUUID(), "two.jpg"));
-        assertEquals(2, group.getItemCount());
+        verify(notifications, times(2)).save(argThat(n -> n.getItemCount() == 1));
         verify(items, times(2)).save(argThat(item -> item.getDocumentId() == null && "UPLOAD_ROLLED_BACK".equals(item.getErrorCode())));
     }
 }
