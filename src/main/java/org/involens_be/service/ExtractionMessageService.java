@@ -11,14 +11,17 @@ import org.involens_be.entity.DocumentEntity;
 import org.involens_be.dto.request.SendDocumentExtract;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Sends extraction requests and receives extraction results from RabbitMQ. */
 @Slf4j(topic = "EXTRACTION-MESSAGE-SERVICE")
@@ -50,6 +53,14 @@ public class ExtractionMessageService {
     @Value("${app.minio.bucket}")
     private String bucket;
 
+    /** Longest wait for RabbitMQ to confirm one extraction request before the attempt counts as failed. */
+    @Value("${app.rabbitmq.extract.confirm-timeout:PT5S}")
+    private Duration confirmTimeout = Duration.ofSeconds(5);
+
+    /** Time an extraction request may wait in the queue; kept shorter than the signed URL lifetime. */
+    @Value("${app.rabbitmq.extract.message-ttl:PT30M}")
+    private Duration messageTtl = Duration.ofMinutes(30);
+
     @org.springframework.beans.factory.annotation.Autowired
     @org.springframework.beans.factory.annotation.Qualifier("publicMinioClient")
     private MinioClient publicMinioClient;
@@ -68,7 +79,9 @@ public class ExtractionMessageService {
     /**
      * Publishes the document ID and an hour-long signed image or PDF URL to AI with up to four attempts.
      * Generates a fresh GET URL on each attempt, treating signing errors as dispatch failures.
-     * Returns whether RabbitMQ dispatch completed without a send exception, leaving database updates to the caller.
+     * Each message expires from the queue after the configured time to live, before its signed URL can expire.
+     * Returns true only when RabbitMQ confirms it accepted and routed the message within the confirm timeout,
+     * leaving database updates to the caller.
      */
     public boolean publishExtract(DocumentEntity document) {
         log.info("Start publishing an extraction request.");
@@ -87,11 +100,34 @@ public class ExtractionMessageService {
                 MessageProperties properties = new MessageProperties();
                 properties.setContentType(MessageProperties.CONTENT_TYPE_JSON);
                 properties.setContentEncoding(StandardCharsets.UTF_8.name());
+                properties.setExpiration(String.valueOf(messageTtl.toMillis()));
                 Message message = new Message(gson.toJson(payload).getBytes(StandardCharsets.UTF_8), properties);
-                rabbitTemplate.send(extractExchange, extractRoutingKey, message);
+                CorrelationData correlation = new CorrelationData();
+                rabbitTemplate.send(extractExchange, extractRoutingKey, message, correlation);
+                CorrelationData.Confirm confirm = correlation.getFuture()
+                        .get(confirmTimeout.toMillis(), TimeUnit.MILLISECONDS);
+                if (!confirm.ack()) {
+                    log.warn("RabbitMQ rejected the extraction request. documentId={} attempt={} reason={}",
+                            document.getId(), attempt, confirm.reason());
+                    continue;
+                }
+                if (correlation.getReturned() != null) {
+                    log.warn("RabbitMQ could not route the extraction request. documentId={} attempt={} reply={}",
+                            document.getId(), attempt, correlation.getReturned().getReplyText());
+                    continue;
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                log.warn("Interrupted while waiting for the RabbitMQ confirm. documentId={}", document.getId());
+                return false;
+            } catch (TimeoutException exception) {
+                log.warn("RabbitMQ did not confirm the extraction request in time. documentId={} attempt={}",
+                        document.getId(), attempt);
+                continue;
             } catch (Exception exception) {
                 continue;
             }
+            log.info("RabbitMQ confirmed the extraction request. documentId={} attempt={}", document.getId(), attempt);
             return true;
         }
         return false;

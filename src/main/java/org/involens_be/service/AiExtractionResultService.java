@@ -41,7 +41,11 @@ public class AiExtractionResultService {
     private final ReviewTaskRepository reviewTaskRepository;
     private final VendorService vendors;
 
-    /** Saves one outcome atomically; invalid envelopes and database failures propagate to queue retry. */
+    /**
+     * Saves one outcome atomically; invalid envelopes and database failures propagate to queue retry.
+     * Accepts results for documents awaiting extraction, including late results for documents the timeout
+     * job already marked EXTRACTION_TIMEOUT; results for any other state are ignored.
+     */
     @Transactional
     public void saveResult(String message) {
         log.info("Start saving extraction results.");
@@ -51,8 +55,16 @@ public class AiExtractionResultService {
         var data = outcome.getData();
         DocumentEntity document = documentRepository.findByIdForExtractionUpdate(data.getId())
                 .orElseThrow(() -> new IllegalArgumentException("AI result document does not exist"));
-        if (document.getCurrentState() != DocumentState.PROCESSING) {
+        DocumentState previousState = document.getCurrentState();
+        boolean timedOut = previousState == DocumentState.EXTRACT_FAILED
+                && ExtractionTimeoutService.TIMEOUT_CODE.equals(document.getErrorCode());
+        if (previousState != DocumentState.PROCESSING && !timedOut) {
+            log.info("Ignoring a result for a document that is not awaiting extraction. documentId={}",
+                    document.getId());
             return;
+        }
+        if (timedOut) {
+            log.info("Accepting a late result for a timed-out extraction. documentId={}", document.getId());
         }
         ExtractionResultEntity result = extractionResultRepository.findByDocumentId(document.getId())
                 .orElseGet(() -> ExtractionResultEntity.builder().documentId(document.getId()).build());
@@ -75,7 +87,7 @@ public class AiExtractionResultService {
         document.setErrorMessage(result.getErrorMessage());
         documentRepository.save(document);
         notifications.recordOutcome(document);
-        statusNotifications.afterCommit(document, DocumentState.PROCESSING);
+        statusNotifications.afterCommit(document, previousState);
     }
 
     /** Reads the complete message independently of DTO fields so unknown fields and explicit nulls survive. */

@@ -21,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.amqp.AmqpException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -76,7 +77,81 @@ class ExtractionMessageServiceTest {
                 .uploadStatus(UploadStatus.UPLOADED)
                 .currentState(DocumentState.UPLOADED)
                 .build();
+        ReflectionTestUtils.setField(extractionMessageService, "confirmTimeout", java.time.Duration.ofMillis(50));
+        org.mockito.Mockito.lenient().doAnswer(confirm(true)).when(rabbitTemplate).send(
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
         log.info("Extraction dispatch test setup completed. documentId={}", document.getId());
+    }
+
+    /** Simulates RabbitMQ answering a publish with a positive or negative publisher confirm. */
+    private org.mockito.stubbing.Answer<Void> confirm(boolean ack) {
+        return invocation -> {
+            CorrelationData correlation = invocation.getArgument(3);
+            correlation.getFuture().complete(new CorrelationData.Confirm(ack, ack ? null : "rejected"));
+            return null;
+        };
+    }
+
+    /** Verifies each request expires from the queue after the configured time, before its signed URL does. */
+    @Test
+    void publishExtractSetsMessageTimeToLive() {
+        log.info("Testing extraction request time to live");
+        ReflectionTestUtils.setField(extractionMessageService, "messageTtl", java.time.Duration.ofMinutes(30));
+
+        assertTrue(extractionMessageService.publishExtract(document));
+
+        ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), messageCaptor.capture(), any(CorrelationData.class));
+        assertEquals("1800000", messageCaptor.getValue().getMessageProperties().getExpiration());
+        log.info("Extraction request time to live test completed");
+    }
+
+    /** Verifies a broker nack is retried and reported as failure instead of being treated as accepted. */
+    @Test
+    void publishExtractReturnsFailureWhenBrokerRejectsEveryAttempt() {
+        log.info("Testing extraction dispatch when RabbitMQ nacks the request");
+        org.mockito.Mockito.doAnswer(confirm(false)).when(rabbitTemplate).send(
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
+
+        assertFalse(extractionMessageService.publishExtract(document));
+
+        verify(rabbitTemplate, times(4)).send(
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
+        log.info("Broker nack dispatch test completed");
+    }
+
+    /** Verifies an acked but unroutable request is retried and reported as failure. */
+    @Test
+    void publishExtractReturnsFailureWhenMessageIsReturnedAsUnroutable() {
+        log.info("Testing extraction dispatch when RabbitMQ returns the request");
+        org.mockito.Mockito.doAnswer(invocation -> {
+            CorrelationData correlation = invocation.getArgument(3);
+            correlation.setReturned(new org.springframework.amqp.core.ReturnedMessage(
+                    invocation.getArgument(2), 312, "NO_ROUTE", "test-extraction", "test-extract"));
+            correlation.getFuture().complete(new CorrelationData.Confirm(true, null));
+            return null;
+        }).when(rabbitTemplate).send(
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
+
+        assertFalse(extractionMessageService.publishExtract(document));
+
+        verify(rabbitTemplate, times(4)).send(
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
+        log.info("Unroutable request dispatch test completed");
+    }
+
+    /** Verifies a missing confirm times out, is retried, and succeeds once RabbitMQ confirms. */
+    @Test
+    void publishExtractRetriesWhenConfirmTimesOut() {
+        log.info("Testing extraction dispatch when the RabbitMQ confirm never arrives");
+        org.mockito.Mockito.doNothing().doAnswer(confirm(true)).when(rabbitTemplate).send(
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
+
+        assertTrue(extractionMessageService.publishExtract(document));
+
+        verify(rabbitTemplate, times(2)).send(
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
+        log.info("Confirm timeout dispatch test completed");
     }
 
     /** Verifies the AI payload is published before the guarded state update while the upload response snapshot stays unchanged. */
@@ -92,7 +167,7 @@ class ExtractionMessageServiceTest {
         ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
         InOrder dispatchOrder = inOrder(rabbitTemplate, notifications, statusNotifications);
         dispatchOrder.verify(rabbitTemplate).send(
-                eq("test-extraction"), eq("test-extract"), messageCaptor.capture());
+                eq("test-extraction"), eq("test-extract"), messageCaptor.capture(), any(CorrelationData.class));
         dispatchOrder.verify(notifications).recordDispatch(document, DocumentState.PROCESSING);
         dispatchOrder.verify(statusNotifications).notifyCommitted(org.mockito.ArgumentMatchers.argThat(
                 event -> event.payload().documentId().equals(document.getId())
@@ -147,7 +222,7 @@ class ExtractionMessageServiceTest {
 
         verify(signer, times(2)).getPresignedObjectUrl(any());
         ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
-        verify(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), messageCaptor.capture());
+        verify(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), messageCaptor.capture(), any(CorrelationData.class));
         JsonObject payload = JsonParser.parseString(
                 new String(messageCaptor.getValue().getBody(), StandardCharsets.UTF_8)).getAsJsonObject();
         assertEquals(url, payload.get("url").getAsString());
@@ -160,15 +235,15 @@ class ExtractionMessageServiceTest {
     void sendExtractMarksProcessingAfterSuccessfulRetry() {
         log.info("Testing processing transition after extraction dispatch retry");
         doThrow(new AmqpException("temporary RabbitMQ failure"))
-                .doNothing()
-                .when(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class));
+                .doAnswer(confirm(true))
+                .when(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
         when(notifications.recordDispatch(document, DocumentState.PROCESSING)).thenReturn(1);
 
         extractionMessageService.sendExtract(document);
 
         InOrder dispatchOrder = inOrder(rabbitTemplate, notifications);
         dispatchOrder.verify(rabbitTemplate, times(2)).send(
-                eq("test-extraction"), eq("test-extract"), any(Message.class));
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
         dispatchOrder.verify(notifications).recordDispatch(document, DocumentState.PROCESSING);
         verifyNoMoreInteractions(rabbitTemplate, notifications);
         log.info("Extraction retry transition test completed successfully");
@@ -179,12 +254,12 @@ class ExtractionMessageServiceTest {
     void sendExtractDoesNotMarkProcessingWhenAllPublishAttemptsFail() {
         log.info("Testing document state preservation after extraction dispatch exhaustion");
         doThrow(new AmqpException("RabbitMQ unavailable"))
-                .when(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class));
+                .when(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
 
         assertDoesNotThrow(() -> extractionMessageService.sendExtract(document));
 
         verify(rabbitTemplate, times(4)).send(
-                eq("test-extraction"), eq("test-extract"), any(Message.class));
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
         verify(notifications).recordDispatch(document, DocumentState.PENDING_FAILURE);
         verifyNoMoreInteractions(rabbitTemplate);
         assertEquals(DocumentState.UPLOADED, document.getCurrentState());
@@ -239,7 +314,7 @@ class ExtractionMessageServiceTest {
 
         assertDoesNotThrow(() -> extractionMessageService.sendExtract(document));
 
-        verify(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class));
+        verify(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
         verify(notifications).recordDispatch(document, DocumentState.PROCESSING);
         verifyNoMoreInteractions(rabbitTemplate, notifications);
         assertEquals(DocumentState.UPLOADED, document.getCurrentState());
@@ -254,7 +329,7 @@ class ExtractionMessageServiceTest {
 
         assertDoesNotThrow(() -> extractionMessageService.sendExtract(document));
 
-        verify(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class));
+        verify(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
         verify(notifications).recordDispatch(document, DocumentState.PROCESSING);
         verifyNoMoreInteractions(rabbitTemplate, notifications);
         log.info("Already advanced document state test completed successfully");
@@ -267,7 +342,7 @@ class ExtractionMessageServiceTest {
 
         assertTrue(extractionMessageService.publishExtract(document));
 
-        verify(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class));
+        verify(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
         verifyNoInteractions(notifications);
         verifyNoMoreInteractions(rabbitTemplate);
         assertEquals(DocumentState.UPLOADED, document.getCurrentState());
@@ -281,13 +356,13 @@ class ExtractionMessageServiceTest {
         doThrow(new AmqpException("first RabbitMQ failure"))
                 .doThrow(new AmqpException("second RabbitMQ failure"))
                 .doThrow(new AmqpException("third RabbitMQ failure"))
-                .doNothing()
-                .when(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class));
+                .doAnswer(confirm(true))
+                .when(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
 
         assertTrue(extractionMessageService.publishExtract(document));
 
         verify(rabbitTemplate, times(4)).send(
-                eq("test-extraction"), eq("test-extract"), any(Message.class));
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
         verifyNoInteractions(notifications);
         verifyNoMoreInteractions(rabbitTemplate);
         log.info("Publish-only final attempt success test completed successfully");
@@ -298,12 +373,12 @@ class ExtractionMessageServiceTest {
     void publishExtractReturnsFailureAfterAllAttemptsFail() {
         log.info("Testing publish-only extraction dispatch failure after all attempts");
         doThrow(new AmqpException("RabbitMQ unavailable"))
-                .when(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class));
+                .when(rabbitTemplate).send(eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
 
         assertFalse(extractionMessageService.publishExtract(document));
 
         verify(rabbitTemplate, times(4)).send(
-                eq("test-extraction"), eq("test-extract"), any(Message.class));
+                eq("test-extraction"), eq("test-extract"), any(Message.class), any(CorrelationData.class));
         verifyNoInteractions(notifications);
         verifyNoMoreInteractions(rabbitTemplate);
         log.info("Publish-only attempt exhaustion test completed successfully");

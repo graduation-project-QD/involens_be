@@ -71,13 +71,18 @@ public class NotificationService {
         }
     }
 
-    /** Commits dispatch state and its failure notification together after the upload transaction has completed. */
+    /**
+     * Commits dispatch state and its failure notification together after the upload transaction has completed.
+     * A PROCESSING dispatch also stores the processing start time used by the extraction timeout job.
+     */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public int recordDispatch(DocumentEntity document, DocumentState state) {
         log.info("Start recording a dispatch.");
         String errorCode = state == DocumentState.PENDING_FAILURE ? ExtractionMessageService.DISPATCH_FAILED_CODE : null;
         String errorMessage = state == DocumentState.PENDING_FAILURE ? ExtractionMessageService.DISPATCH_FAILED_MESSAGE : null;
-        int updated = documents.updateDispatchStateIfMatching(document.getId(), DocumentState.UPLOADED, state, errorCode, errorMessage);
+        OffsetDateTime processingStartedAt = state == DocumentState.PROCESSING ? OffsetDateTime.now(ZoneOffset.UTC) : null;
+        int updated = documents.updateDispatchStateIfMatching(document.getId(), DocumentState.UPLOADED, state,
+                errorCode, errorMessage, processingStartedAt);
         if (updated > 0 && state == DocumentState.PENDING_FAILURE) {
             notifications.lockOwner(document.getUploadedById());
             add(document.getUploadedById(), NotificationType.FAILURE, document.getId(), document.getId(),

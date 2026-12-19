@@ -231,11 +231,20 @@ class NotificationServiceTest {
         verifyNoInteractions(notifications, items, push);
     }
 
+    /** A successful dispatch stores the processing start time the timeout job relies on. */
+    @Test void dispatchProcessingRecordsStartTime() {
+        log.info("Testing processing start time on dispatch");
+        when(documents.updateDispatchStateIfMatching(eq(document.getId()), eq(DocumentState.UPLOADED),
+                eq(DocumentState.PROCESSING), isNull(), isNull(), notNull())).thenReturn(1);
+        assertEquals(1, service.recordDispatch(document, DocumentState.PROCESSING));
+        verifyNoInteractions(notifications, items, push);
+    }
+
     /** A committed dispatch failure includes the standard failure reason in its own entry. */
     @Test void dispatchFailureRecordsOutcome() {
         log.info("Testing dispatch failure transaction contents");
         when(documents.updateDispatchStateIfMatching(document.getId(), DocumentState.UPLOADED, DocumentState.PENDING_FAILURE,
-                ExtractionMessageService.DISPATCH_FAILED_CODE, ExtractionMessageService.DISPATCH_FAILED_MESSAGE)).thenReturn(1);
+                ExtractionMessageService.DISPATCH_FAILED_CODE, ExtractionMessageService.DISPATCH_FAILED_MESSAGE, null)).thenReturn(1);
         when(notifications.save(any())).thenReturn(group(NotificationType.FAILURE, 1));
         assertEquals(1, service.recordDispatch(document, DocumentState.PENDING_FAILURE));
         verify(notifications).save(argThat(n -> n.getItemCount() == 1));

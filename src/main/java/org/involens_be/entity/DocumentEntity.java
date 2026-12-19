@@ -61,6 +61,10 @@ public class DocumentEntity {
     @Column(name = "error_message", columnDefinition = "text")
     private String errorMessage;
 
+    /** When the document last entered PROCESSING; lets the timeout job detect requests AI never answered. */
+    @Column(name = "processing_started_at")
+    private OffsetDateTime processingStartedAt;
+
     @CreationTimestamp
     @Column(name = "uploaded_at", nullable = false, updatable = false)
     private OffsetDateTime uploadedAt;

@@ -37,7 +37,9 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -82,6 +84,7 @@ public class DocumentUploadService {
 
     /**
      * Resends a visible active document's existing file to AI and records PROCESSING or PENDING_FAILURE.
+     * A successful resend restarts the processing start time used by the extraction timeout job.
      * Locks the document and commits dispatch failure state before reporting the retry error; preserves stored data.
      */
     @Transactional(noRollbackFor = DocumentRetryException.class)
@@ -100,6 +103,7 @@ public class DocumentUploadService {
             document.setCurrentState(dispatchState);
             document.setErrorCode(published ? null : ExtractionMessageService.DISPATCH_FAILED_CODE);
             document.setErrorMessage(published ? null : ExtractionMessageService.DISPATCH_FAILED_MESSAGE);
+            document.setProcessingStartedAt(published ? OffsetDateTime.now(java.time.ZoneOffset.UTC) : null);
             documentRepository.saveAndFlush(document);
         } catch (RuntimeException exception) {
             if (TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -134,8 +138,8 @@ public class DocumentUploadService {
     }
 
     /**
-     * Validates and stores a document batch for the authenticated user, preserving validation failures
-     * as document records and rolling back the complete batch after a storage or database failure.
+     * Rejects known duplicates before writing to MinIO and preserves outcomes in request order.
+     * Removes redundant objects after commit or all staged objects on confirmed rollback.
      *
      * @param files files submitted in the multipart request
      * @param uploadedById authenticated user's database identifier
@@ -143,7 +147,7 @@ public class DocumentUploadService {
      */
     @Transactional(propagation = Propagation.NEVER)
     public DocumentUploadResponse uploadDocuments(List<MultipartFile> files, Long uploadedById) {
-        log.info("Start uploading documents.");
+        log.info("Start uploading documents. owner={} files={}", uploadedById, files.size());
         List<DocumentEntity> documents = new ArrayList<>();
         List<String> uploadedKeys = new ArrayList<>();
         List<String> duplicateKeys = new ArrayList<>();
@@ -161,10 +165,27 @@ public class DocumentUploadService {
                 document.setChecksumSha256(checksum);
                 if (!checksums.add(checksum)) {
                     markFailedDocument(document, DUPLICATE_FILE_CODE, DUPLICATE_FILE_MESSAGE);
+                }
+            }
+
+            log.info("Checking for duplicates before storage. owner={} candidates={}", uploadedById, checksums.size());
+            Set<String> existingChecksums = checksums.isEmpty() ? Set.of()
+                    : documentRepository.findExistingChecksums(
+                            uploadedById, checksums, CommonStatus.ACTIVE, UploadStatus.UPLOADED);
+            List<DocumentEntity> staged = new ArrayList<>();
+            for (int i = 0; i < documents.size(); i++) {
+                DocumentEntity document = documents.get(i);
+                if (document.getUploadStatus() != UploadStatus.UPLOADING) {
                     continue;
                 }
+                if (existingChecksums.contains(document.getChecksumSha256())) {
+                    markFailedDocument(document, DUPLICATE_FILE_CODE, DUPLICATE_FILE_MESSAGE);
+                    continue;
+                }
+                MultipartFile file = files.get(i);
                 storeFile(file, document);
                 uploadedKeys.add(document.getObjectKey());
+                staged.add(document);
                 String thumbnail = thumbnails.createAndStore(file, document.getMimeType(), document.getObjectKey());
                 document.setThumbnailObjectKey(thumbnail);
                 if (thumbnail != null) {
@@ -172,6 +193,8 @@ public class DocumentUploadService {
                 }
             }
 
+            log.info("Prepared upload batch. owner={} staged={} rejected={} existing={}", uploadedById,
+                    staged.size(), documents.size() - staged.size(), existingChecksums.size());
             response = new TransactionTemplate(transactionManager).execute(status -> {
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     /** Prevents cleanup of potentially committed objects if commit or a callback fails. */
@@ -182,9 +205,11 @@ public class DocumentUploadService {
                     }
                 });
                 outcome.set(TransactionSynchronization.STATUS_UNKNOWN);
-                return persistBatch(documents, uploadedById, checksums, duplicateKeys);
+                return persistBatch(documents, uploadedById, staged, duplicateKeys);
             });
         } catch (Exception exception) {
+            log.error("Upload batch failed. owner={} transactionStatus={} cause={}",
+                    uploadedById, outcome.get(), exception.getClass().getSimpleName());
             if (outcome.get() != TransactionSynchronization.STATUS_ROLLED_BACK) {
                 throw new IllegalStateException("Upload transaction did not report rollback", exception);
             }
@@ -203,31 +228,48 @@ public class DocumentUploadService {
         }
         documents.stream().filter(document -> document.getUploadStatus() == UploadStatus.UPLOADED)
                 .forEach(extractionMessageService::sendExtract);
+        log.info("Completed upload batch. owner={} files={}", uploadedById, documents.size());
         return response;
     }
 
-    /** Locks checksums in stable order and saves outcomes, collecting only this request's redundant keys. */
+    /**
+     * Inserts staged uploads in checksum order to reduce deadlocks between overlapping batches.
+     * Persists failures through JPA, queues redundant objects for cleanup and reports outcomes in request order.
+     */
     private DocumentUploadResponse persistBatch(List<DocumentEntity> documents, Long owner,
-                                                Set<String> checksums, List<String> duplicateKeys) {
-        log.info("Start saving an upload batch.");
-        checksums.stream().sorted().forEach(checksum -> documentRepository.acquireChecksumLock(owner, checksum));
-        for (DocumentEntity document : documents) {
-            if (document.getUploadStatus() == UploadStatus.UPLOADED && documentRepository
-                    .existsByUploadedByIdAndChecksumSha256AndStatusAndUploadStatus(
-                            owner, document.getChecksumSha256(), CommonStatus.ACTIVE, UploadStatus.UPLOADED)) {
-                duplicateKeys.add(document.getObjectKey());
-                if (document.getThumbnailObjectKey() != null) {
-                    duplicateKeys.add(document.getThumbnailObjectKey());
-                }
-                document.setObjectKey(null);
-                document.setThumbnailObjectKey(null);
-                markFailedDocument(document, DUPLICATE_FILE_CODE, DUPLICATE_FILE_MESSAGE);
+                                                List<DocumentEntity> staged, List<String> duplicateKeys) {
+        log.info("Start saving upload batch. owner={} staged={}", owner, staged.size());
+        staged.sort(Comparator.comparing(DocumentEntity::getChecksumSha256));
+        int duplicateCount = 0;
+        for (DocumentEntity document : staged) {
+            UUID id = UUID.randomUUID();
+            OffsetDateTime uploadedAt = OffsetDateTime.now(ZoneOffset.UTC);
+            if (documentRepository.insertUploadedIfAbsent(document, id, uploadedAt) == 1) {
+                document.setId(id);
+                document.setUploadedAt(uploadedAt);
+                continue;
             }
+
+            duplicateCount++;
+            duplicateKeys.add(document.getObjectKey());
+            if (document.getThumbnailObjectKey() != null) {
+                duplicateKeys.add(document.getThumbnailObjectKey());
+            }
+            document.setObjectKey(null);
+            document.setThumbnailObjectKey(null);
+            markFailedDocument(document, DUPLICATE_FILE_CODE, DUPLICATE_FILE_MESSAGE);
         }
-        List<DocumentEntity> saved = documentRepository.saveAllAndFlush(documents);
-        saved.forEach(notifications::recordOutcome);
+        log.info("Detected duplicates during insert. owner={} count={}", owner, duplicateCount);
+        List<DocumentEntity> failed = documents.stream()
+                .filter(document -> document.getUploadStatus() == UploadStatus.FAILED)
+                .toList();
+        if (!failed.isEmpty()) {
+            documentRepository.saveAllAndFlush(failed);
+        }
+        documents.forEach(notifications::recordOutcome);
+        log.info("Saved upload outcomes pending commit. owner={} files={} failed={}", owner, documents.size(), failed.size());
         return DocumentUploadResponse.builder()
-                .items(saved.stream().map(documentMapper::toUploadItemResponse).toList())
+                .items(documents.stream().map(documentMapper::toUploadItemResponse).toList())
                 .build();
     }
 
@@ -354,18 +396,19 @@ public class DocumentUploadService {
     }
 
     /**
-     * Converts a prepared document into a persisted per-file validation failure without uploading an object.
+     * Marks a validation failure or an insert conflict for persistence as a failed upload.
      *
      * @param document prepared document metadata
      * @param errorCode stable validation error code
      * @param errorMessage client-facing validation explanation
      */
     private void markFailedDocument(DocumentEntity document, String errorCode, String errorMessage) {
-        log.info("Start marking a document as failed.");
+        log.info("Start marking upload as failed. owner={} code={}", document.getUploadedById(), errorCode);
         document.setUploadStatus(UploadStatus.FAILED);
         document.setCurrentState(DocumentState.UPLOADED_FAILED);
         document.setErrorCode(errorCode);
         document.setErrorMessage(errorMessage);
+        log.debug("Marked upload as failed. owner={} code={}", document.getUploadedById(), errorCode);
     }
 
     /**

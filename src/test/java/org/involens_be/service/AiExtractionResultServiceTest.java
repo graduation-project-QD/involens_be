@@ -216,6 +216,34 @@ class AiExtractionResultServiceTest {
         verify(documents, never()).save(any());
     }
 
+    /** Accepts a result that arrives after the timeout job gave up, so finished AI work is not discarded. */
+    @Test
+    void acceptsLateResultForTimedOutDocument() {
+        log.info("Testing late result acceptance after an extraction timeout");
+        document.setCurrentState(DocumentState.EXTRACT_FAILED);
+        document.setErrorCode(ExtractionTimeoutService.TIMEOUT_CODE);
+        document.setErrorMessage(ExtractionTimeoutService.TIMEOUT_MESSAGE);
+        prepareSuccessPersistence();
+        service.saveResult(successMessage(false, "126000", "2020-08-15T09:13:16"));
+        assertEquals(DocumentState.EXTRACT_SUCCESS, document.getCurrentState());
+        assertNull(document.getErrorCode());
+        assertNull(document.getErrorMessage());
+        verify(documents).save(document);
+        verify(statusNotifications).afterCommit(document, DocumentState.EXTRACT_FAILED);
+    }
+
+    /** Ignores results for extractions that failed for a reason other than the timeout. */
+    @Test
+    void ignoresResultForDocumentFailedByAi() {
+        log.info("Testing result rejection for a non-timeout extraction failure");
+        document.setCurrentState(DocumentState.EXTRACT_FAILED);
+        document.setErrorCode("IMAGE_DOWNLOAD_FAILED");
+        when(documents.findByIdForExtractionUpdate(document.getId())).thenReturn(Optional.of(document));
+        service.saveResult(successMessage(false, "126000", "2020-08-15T09:13:16"));
+        verifyNoInteractions(results, invoices, items, tasks, notifications);
+        verify(documents, never()).save(any());
+    }
+
     /** Rejects contradictory review flags before any database operation for queue retry and eventual DLT handling. */
     @Test
     void rejectsContradictoryReviewFlag() {

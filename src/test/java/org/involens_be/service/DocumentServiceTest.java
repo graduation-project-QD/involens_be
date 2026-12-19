@@ -33,9 +33,11 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -83,43 +85,57 @@ class DocumentServiceTest {
         log.info("Document upload service test setup completed");
     }
 
-    /** Removes both staged objects when persistence rolls back. */
+    /** Removes both staged objects if flushing a failed sibling rolls back the native insert. */
     @Test
     void storesThumbnailAndCleansBothObjectsOnRollback() throws Exception {
         log.info("Testing thumbnail metadata and rollback compensation");
         var file = new MockMultipartFile("files", "receipt.png", "image/png", new byte[]{1, 2, 3});
+        var empty = new MockMultipartFile("files", "empty.png", "image/png", new byte[0]);
         when(thumbnails.createAndStore(eq(file), eq("image/png"), anyString()))
                 .thenReturn("documents/preview.jpg");
+        when(documentRepository.insertUploadedIfAbsent(any(), any(), any())).thenReturn(1);
         when(documentRepository.saveAllAndFlush(any())).thenThrow(new IllegalStateException("flush failed"));
         assertThrows(DocumentUploadBatchException.class,
-                () -> documentUploadService.uploadDocuments(List.of(file), 12L));
+                () -> documentUploadService.uploadDocuments(List.of(file, empty), 12L));
 
-        ArgumentCaptor<List<DocumentEntity>> saved = ArgumentCaptor.forClass(List.class);
-        verify(documentRepository).saveAllAndFlush(saved.capture());
-        assertEquals("documents/preview.jpg", saved.getValue().getFirst().getThumbnailObjectKey());
+        var inserted = ArgumentCaptor.forClass(DocumentEntity.class);
+        verify(documentRepository).insertUploadedIfAbsent(inserted.capture(), any(), any());
+        assertEquals("documents/preview.jpg", inserted.getValue().getThumbnailObjectKey());
+        verify(documentRepository).saveAllAndFlush(any());
         verify(connection).rollback();
 
         var removed = ArgumentCaptor.forClass(RemoveObjectArgs.class);
         verify(minioClient, times(2)).removeObject(removed.capture());
-        assertEquals(List.of(saved.getValue().getFirst().getObjectKey(), "documents/preview.jpg"),
+        assertEquals(List.of(inserted.getValue().getObjectKey(), "documents/preview.jpg"),
                 removed.getAllValues().stream().map(RemoveObjectArgs::object).toList());
         verifyNoInteractions(extractionMessageService);
+        log.info("Verified original and thumbnail cleanup after failed batch flush");
     }
 
-    /** Keeps the original uploaded and dispatches extraction when optional thumbnail generation fails. */
+    /** Verifies that a previewless upload uses the inserted ID and timestamp for response and dispatch. */
     @Test
     void missingThumbnailDoesNotFailUpload() {
         log.info("Testing successful original upload without a preview");
         var file = new MockMultipartFile("files", "receipt.png", "image/png", new byte[]{1, 2, 3});
         when(thumbnails.createAndStore(eq(file), eq("image/png"), anyString())).thenReturn(null);
-        when(documentRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
-        var response = documentUploadService.uploadDocuments(List.of(file), 12L);
-        assertEquals(UploadStatus.UPLOADED, response.getItems().getFirst().getUploadStatus());
+        when(documentRepository.insertUploadedIfAbsent(any(), any(), any())).thenReturn(1);
+        var item = documentUploadService.uploadDocuments(List.of(file), 12L).getItems().getFirst();
+        assertEquals(UploadStatus.UPLOADED, item.getUploadStatus());
 
-        var dispatched = ArgumentCaptor.forClass(DocumentEntity.class);
-        verify(extractionMessageService).sendExtract(dispatched.capture());
-        assertNull(dispatched.getValue().getThumbnailObjectKey());
-        assertNull(dispatched.getValue().getErrorCode());
+        var inserted = ArgumentCaptor.forClass(DocumentEntity.class);
+        var id = ArgumentCaptor.forClass(UUID.class);
+        var uploadedAt = ArgumentCaptor.forClass(OffsetDateTime.class);
+        verify(documentRepository).insertUploadedIfAbsent(inserted.capture(), id.capture(), uploadedAt.capture());
+        verify(documentRepository, never()).saveAllAndFlush(any());
+        assertNotNull(id.getValue());
+        assertEquals(ZoneOffset.UTC, uploadedAt.getValue().getOffset());
+        assertEquals(id.getValue(), item.getId());
+        assertEquals(uploadedAt.getValue(), item.getUploadedAt());
+        verify(notifications).recordOutcome(inserted.getValue());
+        verify(extractionMessageService).sendExtract(inserted.getValue());
+        assertNull(inserted.getValue().getThumbnailObjectKey());
+        assertNull(inserted.getValue().getErrorCode());
+        log.info("Verified metadata and dispatch for upload without a preview");
     }
 
     /** Verifies that unsupported files are persisted as failed without storage or AI dispatch after commit. */
@@ -146,13 +162,15 @@ class DocumentServiceTest {
         assertEquals(DocumentState.UPLOADED_FAILED, response.getItems().getFirst().getCurrentState());
         assertEquals("UNSUPPORTED_FORMAT", response.getItems().getFirst().getErrorCode());
         assertNull(response.getItems().getFirst().getUploadedAt());
+        verify(documentRepository, never()).findExistingChecksums(any(), any(), any(), any());
+        verify(documentRepository, never()).insertUploadedIfAbsent(any(), any(), any());
         verify(minioClient, never()).putObject(any(PutObjectArgs.class));
 
         verifyNoInteractions(extractionMessageService);
         log.info("Unsupported document upload validation test completed successfully");
     }
 
-    /** Compensates earlier uploads if storage fails before the batch can start a transaction. */
+    /** Verifies cleanup after a storage failure between the initial lookup and the write transaction. */
     @Test
     void storageFailureCleansStagedFileBeforeOpeningTransaction() throws Exception {
         log.info("Testing compensation for partial storage failure");
@@ -165,17 +183,21 @@ class DocumentServiceTest {
                 () -> documentUploadService.uploadDocuments(List.of(first, second), 12L));
         verify(minioClient).removeObject(any(RemoveObjectArgs.class));
         verify(notifications).recordUploadRollback(eq(12L), any());
-        verifyNoInteractions(dataSource, documentRepository, statusNotifications, extractionMessageService);
+        verify(documentRepository).findExistingChecksums(
+                eq(12L), any(), eq(CommonStatus.ACTIVE), eq(UploadStatus.UPLOADED));
+        verifyNoMoreInteractions(documentRepository);
+        verifyNoInteractions(dataSource, statusNotifications, extractionMessageService);
         log.info("Partial storage failure compensation verified");
     }
 
-    /** Verifies that persistence failure removes uploaded objects and prevents AI dispatch. */
+    /** Verifies that a native insert failure rolls back, removes staged files and prevents AI dispatch. */
     @Test
     void uploadDocumentsCompensatesMinioAfterPersistenceFailure() throws Exception {
         log.info("Testing document batch compensation after persistence failure");
         MockMultipartFile file = new MockMultipartFile(
                 "files", "receipt.jpg", "image/jpeg", "image-data".getBytes());
-        when(documentRepository.saveAllAndFlush(any())).thenThrow(new IllegalStateException("database unavailable"));
+        when(documentRepository.insertUploadedIfAbsent(any(), any(), any()))
+                .thenThrow(new IllegalStateException("database unavailable"));
 
         assertThrows(
                 DocumentUploadBatchException.class,
@@ -190,35 +212,164 @@ class DocumentServiceTest {
         log.info("Document batch compensation test completed successfully");
     }
 
-    /** Rejects a persisted duplicate and cleans only the newly staged objects after commit. */
+    /** Rejects known duplicates before staging, attempting an insert or sending an extraction request. */
     @Test
-    void uploadDocumentsRejectsChecksumAlreadyUploaded() throws Exception {
-        log.info("Testing duplicate document rejection against persisted checksums");
-        MockMultipartFile file = new MockMultipartFile(
-                "files", "renamed-receipt.jpg", "image/jpeg", "same-image-data".getBytes());
-        when(documentRepository.existsByUploadedByIdAndChecksumSha256AndStatusAndUploadStatus(
-                eq(12L), anyString(), eq(CommonStatus.ACTIVE), eq(UploadStatus.UPLOADED)))
-                .thenReturn(true);
+    void uploadDocumentsRejectsChecksumAlreadyUploaded() {
+        log.info("Testing rejection of a known duplicate before storage");
+        var file = new MockMultipartFile("files", "renamed.jpg", "image/jpeg", new byte[]{1, 2, 3});
+        when(documentRepository.findExistingChecksums(
+                eq(12L), any(), eq(CommonStatus.ACTIVE), eq(UploadStatus.UPLOADED)))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+        when(documentRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var item = documentUploadService.uploadDocuments(List.of(file), 12L).getItems().getFirst();
+
+        assertEquals(UploadStatus.FAILED, item.getUploadStatus());
+        assertEquals(DocumentState.UPLOADED_FAILED, item.getCurrentState());
+        assertEquals("DUPLICATE_FILE", item.getErrorCode());
+        verify(documentRepository).findExistingChecksums(any(), any(), any(), any());
+        verify(documentRepository, never()).insertUploadedIfAbsent(any(), any(), any());
+        verify(documentRepository).saveAllAndFlush(any());
+        verify(notifications).recordOutcome(any());
+        verifyNoInteractions(minioClient, thumbnails, extractionMessageService);
+        log.info("Verified rejection of a known duplicate before storage");
+    }
+
+    /** Verifies a single lookup, checksum-ordered inserts and request-ordered results and dispatch. */
+    @Test
+    void uploadDocumentsFiltersKnownChecksumsBeforeStoringNewFiles() throws Exception {
+        log.info("Testing mixed upload batch with a previously stored file");
+        var first = new MockMultipartFile("files", "first.png", "image/png", new byte[]{1});
+        var known = new MockMultipartFile("files", "known.png", "image/png", new byte[]{2});
+        var last = new MockMultipartFile("files", "last.png", "image/png", new byte[]{3});
+        var sha256 = java.security.MessageDigest.getInstance("SHA-256");
+        var hex = java.util.HexFormat.of();
+        String firstHash = hex.formatHex(sha256.digest(first.getBytes()));
+        String knownHash = hex.formatHex(sha256.digest(known.getBytes()));
+        String lastHash = hex.formatHex(sha256.digest(last.getBytes()));
+        Set<String> all = Set.of(firstHash, knownHash, lastHash);
+        Set<String> staged = Set.of(firstHash, lastHash);
+        when(documentRepository.findExistingChecksums(12L, all, CommonStatus.ACTIVE, UploadStatus.UPLOADED))
+                .thenReturn(Set.of(knownHash));
+        when(documentRepository.insertUploadedIfAbsent(any(), any(), any())).thenReturn(1);
+
+        var items = documentUploadService.uploadDocuments(List.of(first, known, last), 12L).getItems();
+
+        assertEquals(List.of("first.png", "known.png", "last.png"),
+                items.stream().map(DocumentUploadItemResponse::getOriginalFilename).toList());
+        assertEquals("DUPLICATE_FILE", items.get(1).getErrorCode());
+        InOrder order = inOrder(documentRepository, minioClient);
+        order.verify(documentRepository).findExistingChecksums(12L, all, CommonStatus.ACTIVE, UploadStatus.UPLOADED);
+        order.verify(minioClient, times(2)).putObject(any(PutObjectArgs.class));
+        var inserted = ArgumentCaptor.forClass(DocumentEntity.class);
+        order.verify(documentRepository, times(2)).insertUploadedIfAbsent(inserted.capture(), any(), any());
+        assertEquals(staged.stream().sorted().toList(),
+                inserted.getAllValues().stream().map(DocumentEntity::getChecksumSha256).toList());
+        order.verify(documentRepository).saveAllAndFlush(any());
+        verifyNoMoreInteractions(documentRepository, minioClient);
+        verify(thumbnails).createAndStore(eq(first), eq("image/png"), anyString());
+        verify(thumbnails).createAndStore(eq(last), eq("image/png"), anyString());
+        verifyNoMoreInteractions(thumbnails);
+        var sent = ArgumentCaptor.forClass(DocumentEntity.class);
+        verify(extractionMessageService, times(2)).sendExtract(sent.capture());
+        assertEquals(List.of(firstHash, lastHash),
+                sent.getAllValues().stream().map(DocumentEntity::getChecksumSha256).toList());
+        log.info("Verified mixed batch lookup, storage and dispatch");
+    }
+
+    /** Verifies a conflicting insert persists a fresh failure and cleans both staged objects after commit. */
+    @Test
+    void uploadDocumentsCleansDuplicateFoundAtInsert() throws Exception {
+        log.info("Testing duplicate detected during insert");
+        var file = new MockMultipartFile("files", "receipt.jpg", "image/jpeg", new byte[]{1, 2, 3});
+        when(documentRepository.insertUploadedIfAbsent(any(), any(), any())).thenReturn(0);
         when(thumbnails.createAndStore(eq(file), anyString(), anyString())).thenReturn("preview.jpg");
+        UUID failedId = UUID.randomUUID();
         when(documentRepository.saveAllAndFlush(any())).thenAnswer(invocation -> {
             List<DocumentEntity> documents = invocation.getArgument(0);
-            documents.forEach(document -> document.setId(UUID.randomUUID()));
+            assertEquals(1, documents.size());
+            DocumentEntity failed = documents.getFirst();
+            assertNull(failed.getId());
+            assertNull(failed.getUploadedAt());
+            assertNull(failed.getObjectKey());
+            assertNull(failed.getThumbnailObjectKey());
+            assertEquals(UploadStatus.FAILED, failed.getUploadStatus());
+            failed.setId(failedId);
+            failed.setUploadedAt(OffsetDateTime.now(ZoneOffset.UTC));
             return documents;
         });
 
-        DocumentUploadResponse response = documentUploadService.uploadDocuments(List.of(file), 12L);
+        var item = documentUploadService.uploadDocuments(List.of(file), 12L).getItems().getFirst();
 
-        assertEquals(UploadStatus.FAILED, response.getItems().getFirst().getUploadStatus());
-        assertEquals("DUPLICATE_FILE", response.getItems().getFirst().getErrorCode());
+        assertEquals(failedId, item.getId());
+        assertEquals(UploadStatus.FAILED, item.getUploadStatus());
+        assertEquals(DocumentState.UPLOADED_FAILED, item.getCurrentState());
+        assertEquals("DUPLICATE_FILE", item.getErrorCode());
+        assertNull(item.getUploadedAt());
         var put = ArgumentCaptor.forClass(PutObjectArgs.class);
         var removed = ArgumentCaptor.forClass(RemoveObjectArgs.class);
-        verify(minioClient).putObject(put.capture());
-        verify(minioClient, times(2)).removeObject(removed.capture());
+        var outcome = ArgumentCaptor.forClass(DocumentEntity.class);
+        InOrder order = inOrder(documentRepository, minioClient, notifications, connection);
+        order.verify(documentRepository).findExistingChecksums(any(), any(), any(), any());
+        order.verify(minioClient).putObject(put.capture());
+        order.verify(documentRepository).insertUploadedIfAbsent(any(), any(), any());
+        order.verify(documentRepository).saveAllAndFlush(any());
+        order.verify(notifications).recordOutcome(outcome.capture());
+        assertEquals(failedId, outcome.getValue().getId());
+        order.verify(connection).commit();
+        order.verify(minioClient, times(2)).removeObject(removed.capture());
         assertEquals(List.of(put.getValue().object(), "preview.jpg"),
                 removed.getAllValues().stream().map(RemoveObjectArgs::object).toList());
-
+        verifyNoMoreInteractions(documentRepository, minioClient);
         verifyNoInteractions(extractionMessageService);
-        log.info("Persisted duplicate document rejection test completed successfully");
+        log.info("Verified cleanup of duplicate found at insert");
+    }
+
+    /** Keeps the successful upload and dispatches only that file when a sibling conflicts at insert. */
+    @Test
+    void uploadDocumentsCommitsNewFileAlongsideInsertConflict() throws Exception {
+        log.info("Testing a mixed batch with one conflicting insert");
+        var duplicate = new MockMultipartFile("files", "duplicate.png", "image/png", new byte[]{2});
+        var valid = new MockMultipartFile("files", "valid.png", "image/png", new byte[]{1});
+        when(documentRepository.insertUploadedIfAbsent(any(), any(), any())).thenAnswer(invocation -> {
+            DocumentEntity document = invocation.getArgument(0);
+            return document.getOriginalFilename().equals("duplicate.png") ? 0 : 1;
+        });
+        when(documentRepository.saveAllAndFlush(any())).thenAnswer(invocation -> {
+            List<DocumentEntity> failed = invocation.getArgument(0);
+            assertEquals(1, failed.size());
+            assertEquals("duplicate.png", failed.getFirst().getOriginalFilename());
+            assertEquals(UploadStatus.FAILED, failed.getFirst().getUploadStatus());
+            failed.getFirst().setId(UUID.randomUUID());
+            return failed;
+        });
+
+        var items = documentUploadService.uploadDocuments(List.of(duplicate, valid), 12L).getItems();
+
+        assertEquals(List.of("duplicate.png", "valid.png"),
+                items.stream().map(DocumentUploadItemResponse::getOriginalFilename).toList());
+        assertEquals("DUPLICATE_FILE", items.getFirst().getErrorCode());
+        assertEquals(UploadStatus.UPLOADED, items.getLast().getUploadStatus());
+        assertNotNull(items.getLast().getId());
+        verify(documentRepository).findExistingChecksums(any(), any(), any(), any());
+        verify(documentRepository, times(2)).insertUploadedIfAbsent(any(), any(), any());
+        var put = ArgumentCaptor.forClass(PutObjectArgs.class);
+        var removed = ArgumentCaptor.forClass(RemoveObjectArgs.class);
+        var outcomes = ArgumentCaptor.forClass(DocumentEntity.class);
+        InOrder order = inOrder(minioClient, documentRepository, notifications, connection, extractionMessageService);
+        order.verify(minioClient, times(2)).putObject(put.capture());
+        order.verify(documentRepository).saveAllAndFlush(any());
+        order.verify(notifications, times(2)).recordOutcome(outcomes.capture());
+        assertEquals(items.stream().map(DocumentUploadItemResponse::getId).toList(),
+                outcomes.getAllValues().stream().map(DocumentEntity::getId).toList());
+        order.verify(connection).commit();
+        order.verify(minioClient).removeObject(removed.capture());
+        assertEquals(put.getAllValues().getFirst().object(), removed.getValue().object());
+        DocumentEntity uploaded = outcomes.getAllValues().getLast();
+        assertEquals(put.getAllValues().getLast().object(), uploaded.getObjectKey());
+        order.verify(extractionMessageService).sendExtract(uploaded);
+        verifyNoMoreInteractions(minioClient, extractionMessageService);
+        log.info("Verified independent cleanup and dispatch after mixed batch commit");
     }
 
     /** Keeps identical content independent across owners while rejecting a repeat upload by its owner. */
@@ -227,12 +378,21 @@ class DocumentServiceTest {
         log.info("Testing independent uploads of identical content across owners");
         var file = new MockMultipartFile("files", "receipt.pdf", "application/pdf", new byte[]{1, 2, 3});
         List<DocumentEntity> persisted = new java.util.ArrayList<>();
-        when(documentRepository.existsByUploadedByIdAndChecksumSha256AndStatusAndUploadStatus(
-                any(), anyString(), eq(CommonStatus.ACTIVE), eq(UploadStatus.UPLOADED)))
-                .thenAnswer(invocation -> persisted.stream().anyMatch(document ->
-                        document.getUploadedById().equals(invocation.getArgument(0))
-                                && document.getChecksumSha256().equals(invocation.getArgument(1))
-                                && document.getUploadStatus() == UploadStatus.UPLOADED));
+        when(documentRepository.findExistingChecksums(
+                any(), any(), eq(CommonStatus.ACTIVE), eq(UploadStatus.UPLOADED)))
+                .thenAnswer(invocation -> {
+                    Set<String> checksums = invocation.getArgument(1);
+                    return persisted.stream()
+                            .filter(document -> document.getUploadedById().equals(invocation.getArgument(0))
+                                    && document.getUploadStatus() == UploadStatus.UPLOADED)
+                            .map(DocumentEntity::getChecksumSha256)
+                            .filter(checksums::contains)
+                            .collect(java.util.stream.Collectors.toSet());
+                });
+        when(documentRepository.insertUploadedIfAbsent(any(), any(), any())).thenAnswer(invocation -> {
+            persisted.add(invocation.getArgument(0));
+            return 1;
+        });
         when(documentRepository.saveAllAndFlush(any())).thenAnswer(invocation -> {
             List<DocumentEntity> documents = invocation.getArgument(0);
             documents.forEach(document -> document.setId(UUID.randomUUID()));
@@ -252,22 +412,18 @@ class DocumentServiceTest {
         org.junit.jupiter.api.Assertions.assertNotEquals(persisted.get(0).getId(), persisted.get(1).getId());
         org.junit.jupiter.api.Assertions.assertNotEquals(
                 persisted.get(0).getObjectKey(), persisted.get(1).getObjectKey());
-        verify(minioClient, times(3)).putObject(any(PutObjectArgs.class));
-        verify(minioClient).removeObject(any(RemoveObjectArgs.class));
+        verify(minioClient, times(2)).putObject(any(PutObjectArgs.class));
+        verify(minioClient, never()).removeObject(any(RemoveObjectArgs.class));
         assertNull(persisted.get(2).getObjectKey());
         verify(extractionMessageService).sendExtract(persisted.get(0));
         verify(extractionMessageService).sendExtract(persisted.get(1));
         verifyNoMoreInteractions(extractionMessageService);
-        InOrder duplicateChecks = inOrder(documentRepository);
-        for (Long owner : List.of(12L, 13L, 12L)) {
-            duplicateChecks.verify(documentRepository).acquireChecksumLock(owner, persisted.get(0).getChecksumSha256());
-            duplicateChecks.verify(documentRepository).existsByUploadedByIdAndChecksumSha256AndStatusAndUploadStatus(
-                    owner, persisted.get(0).getChecksumSha256(), CommonStatus.ACTIVE, UploadStatus.UPLOADED);
-        }
+        assertEquals(List.of(12L, 13L, 12L), persisted.stream().map(DocumentEntity::getUploadedById).toList());
+        verify(documentRepository, times(2)).insertUploadedIfAbsent(any(), any(), any());
         log.info("Independent owner uploads and duplicate rejection verified successfully");
     }
 
-    /** Verifies that only the first copy is uploaded and sent to AI, with dispatch deferred until commit. */
+    /** Inserts only the first copy, saves the duplicate through JPA and defers dispatch until commit. */
     @Test
     void uploadDocumentsRejectsLaterDuplicateInSameBatch() throws Exception {
         log.info("Testing duplicate document rejection inside one batch");
@@ -275,8 +431,11 @@ class DocumentServiceTest {
                 "files", "first.pdf", "application/pdf", "same-pdf-data".getBytes());
         MockMultipartFile second = new MockMultipartFile(
                 "files", "second.pdf", "application/pdf", "same-pdf-data".getBytes());
+        when(documentRepository.insertUploadedIfAbsent(any(), any(), any())).thenReturn(1);
         when(documentRepository.saveAllAndFlush(any())).thenAnswer(invocation -> {
             List<DocumentEntity> documents = invocation.getArgument(0);
+            assertEquals(1, documents.size());
+            assertEquals("second.pdf", documents.getFirst().getOriginalFilename());
             documents.forEach(document -> {
                 document.setId(UUID.randomUUID());
                 document.setUploadedAt(OffsetDateTime.now(ZoneOffset.UTC));
@@ -294,6 +453,7 @@ class DocumentServiceTest {
                 statusNotifications, extractionMessageService);
         order.verify(minioClient).putObject(any(PutObjectArgs.class));
         order.verify(dataSource).getConnection();
+        order.verify(documentRepository).insertUploadedIfAbsent(any(), any(), any());
         order.verify(documentRepository).saveAllAndFlush(any());
         order.verify(connection).commit();
         order.verify(connection).close();
@@ -536,6 +696,7 @@ class DocumentServiceTest {
         assertEquals(DocumentState.PROCESSING, response.getCurrentState());
         assertNull(document.getErrorCode());
         assertNull(document.getErrorMessage());
+        org.junit.jupiter.api.Assertions.assertNotNull(document.getProcessingStartedAt());
         assertNull(response.getErrorCode());
         assertNull(response.getErrorMessage());
         assertEquals(originalUploadedAt, response.getUploadedAt());
