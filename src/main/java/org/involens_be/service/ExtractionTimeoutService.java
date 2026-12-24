@@ -25,7 +25,7 @@ public class ExtractionTimeoutService {
 
     public static final String TIMEOUT_CODE = "EXTRACTION_TIMEOUT";
     public static final String TIMEOUT_MESSAGE =
-            "AI không trả kết quả trong thời gian cho phép. Vui lòng gửi lại tài liệu.";
+            "AI trích xuất quá thời gian cho phép. Vui lòng thử lại sau.";
 
     private final DocumentRepository documents;
     private final NotificationService notifications;
