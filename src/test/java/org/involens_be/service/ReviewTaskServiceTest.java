@@ -1,5 +1,13 @@
 package org.involens_be.service;
 
+import org.hibernate.boot.MetadataSources;
+import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
+import org.involens_be.entity.DocumentEntity;
+import org.involens_be.entity.ExtractionResultEntity;
+import org.involens_be.entity.InvoiceEntity;
+import org.involens_be.entity.ReviewTaskEntity;
+import org.involens_be.entity.UserEntity;
+import org.springframework.data.jpa.repository.Query;
 import org.involens_be.common.ReviewStatus;
 import org.involens_be.common.UserRole;
 import org.involens_be.dto.request.ReviewTaskListRequest;
@@ -77,13 +85,14 @@ class ReviewTaskServiceTest {
     /** Restricts employees to owner-scoped querying and maps nullable vendor data and UTC timestamps. */
     @Test
     void employeeListUsesOwnerScopeAndMapsResponse() {
+        log.info("Checking employee review list without a duplicate");
         var request = new ReviewTaskListRequest();
         request.setStatus(ReviewStatus.PENDING);
         UUID id = UUID.randomUUID();
         UUID documentId = UUID.randomUUID();
         var row = new ReviewTaskRepository.ReviewTaskRow(id, documentId, "receipt.jpg", null,
                 LocalDateTime.parse("2026-09-10T08:16:02"), "LOW_CONFIDENCE",
-                ReviewStatus.PENDING, 2, null);
+                ReviewStatus.PENDING, 2, null, false);
         when(reviewTasks.findVisibleTasks(eq(ReviewStatus.PENDING), eq(false), eq(12L), isNull(), eq(false), eq(Collections.singletonList(null)), isNull(), isNull(), any()))
                 .thenReturn(new PageImpl<>(List.of(row)));
 
@@ -99,6 +108,7 @@ class ReviewTaskServiceTest {
         ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
         verify(reviewTasks).findVisibleTasks(eq(ReviewStatus.PENDING), eq(false), eq(12L), isNull(), eq(false), eq(Collections.singletonList(null)), isNull(), isNull(), pageable.capture());
         assertEquals("priority: ASC,createdAt: DESC", pageable.getValue().getSort().toString().replace(", ", ","));
+        log.info("Verified employee review list without a duplicate");
     }
 
     /** Exposes a signed preview from the document joined to an authorized review task. */
@@ -106,12 +116,60 @@ class ReviewTaskServiceTest {
     void listIncludesThumbnailUrl() {
         log.info("Testing review list thumbnail mapping");
         var row = new ReviewTaskRepository.ReviewTaskRow(UUID.randomUUID(), UUID.randomUUID(), "receipt.pdf", null,
-                LocalDateTime.now(), "LOW_CONFIDENCE", ReviewStatus.PENDING, 1, "documents/preview.jpg");
+                LocalDateTime.now(), "LOW_CONFIDENCE", ReviewStatus.PENDING, 1, "documents/preview.jpg", false);
         when(reviewTasks.findVisibleTasks(isNull(), eq(false), eq(12L), isNull(), eq(false), eq(Collections.singletonList(null)), isNull(), isNull(), any()))
                 .thenReturn(new PageImpl<>(List.of(row)));
         when(thumbnails.createUrl("documents/preview.jpg")).thenReturn("https://storage.example/preview.jpg?signature=test");
         var response = service.listReviewTasks(new ReviewTaskListRequest(), 12L, UserRole.EMPLOYEE);
         assertEquals("https://storage.example/preview.jpg?signature=test", response.getItems().getFirst().getThumbnailUrl());
+        log.info("Verified thumbnail mapping for a review task");
+    }
+
+    /** Checks the duplicate subquery and list projection against Hibernate metadata without a live database. */
+    @Test
+    void validatesReviewListQuery() throws Exception {
+        log.info("Validating review list query with current duplicate status");
+        var registry = new StandardServiceRegistryBuilder()
+                .applySetting("hibernate.dialect", "org.hibernate.dialect.PostgreSQLDialect")
+                .applySetting("hibernate.boot.allow_jdbc_metadata_access", false)
+                .applySetting("hibernate.hbm2ddl.auto", "none").build();
+        try (var factory = new MetadataSources(registry)
+                .addAnnotatedClass(ReviewTaskEntity.class).addAnnotatedClass(ExtractionResultEntity.class)
+                .addAnnotatedClass(DocumentEntity.class).addAnnotatedClass(UserEntity.class)
+                .addAnnotatedClass(InvoiceEntity.class).buildMetadata().buildSessionFactory();
+             var session = factory.openSession()) {
+            String hql = ReviewTaskRepository.class.getMethod("findVisibleTasks", ReviewStatus.class,
+                    boolean.class, Long.class, String.class, boolean.class, List.class, OffsetDateTime.class,
+                    OffsetDateTime.class, Pageable.class).getAnnotation(Query.class).value();
+            session.createQuery(hql, ReviewTaskRepository.ReviewTaskRow.class);
+            log.info("Validated review list query and projection");
+        } finally {
+            StandardServiceRegistryBuilder.destroy(registry);
+        }
+    }
+
+    /** Reconciles new, existing and stale duplicate warnings without losing independent AI concerns. */
+    @Test
+    void reviewReasonsReflectCurrentDuplicateStatus() {
+        log.info("Checking review reasons before and after a duplicate match changes");
+        var mapper = Mappers.getMapper(ReviewTaskMapper.class);
+        String warning = "{\"code\":\"QUANTITY_INFERRED\",\"target\":\"line_items[2].quantity\"}";
+        String quantity = "Dòng hàng 3 - Số lượng được AI suy luận.";
+        String duplicate = InvoiceFingerprintService.DUPLICATE_MESSAGE;
+        String stored = InvoiceFingerprintService.DUPLICATE_CODE + ": " + duplicate;
+        record Scenario(String reason, boolean matched, String expected) {}
+        for (var scenario : List.of(
+                new Scenario("", true, duplicate),
+                new Scenario(warning, true, duplicate + "; " + quantity),
+                new Scenario(warning, false, quantity),
+                new Scenario(stored + "; " + warning, true, duplicate + "; " + quantity),
+                new Scenario(stored + "; " + warning, false, quantity),
+                new Scenario(stored, false, ""))) {
+            var row = new ReviewTaskRepository.ReviewTaskRow(UUID.randomUUID(), UUID.randomUUID(), "receipt.png",
+                    null, LocalDateTime.now(), scenario.reason(), ReviewStatus.PENDING, 0, null, scenario.matched());
+            assertEquals(scenario.expected(), mapper.toListItemResponse(row, null).getReason());
+        }
+        log.info("Verified review reasons across current and stale duplicate matches");
     }
 
     /** Translates stored backend errors and AI warnings while preserving unknown or empty diagnostics. */

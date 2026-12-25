@@ -2,6 +2,7 @@ package org.involens_be.mapper;
 
 import org.involens_be.dto.response.ReviewTaskListItemResponse;
 import org.involens_be.repository.ReviewTaskRepository;
+import org.involens_be.service.InvoiceFingerprintService;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.Named;
@@ -20,26 +21,42 @@ import java.util.stream.Collectors;
 public interface ReviewTaskMapper {
     Logger LOG = LoggerFactory.getLogger(ReviewTaskMapper.class);
 
-    /** Maps joined review-task data to the public list item and exposes its creation time as UTC. */
+    /** Maps the current duplicate status and stored diagnostics to a list item with UTC creation time. */
     @Mapping(target = "createdAt", expression = "java(toUtc(row.createdAt()))")
-    @Mapping(target = "reason", source = "row.reason", qualifiedByName = "vietnameseReason")
+    @Mapping(target = "reason", source = "row", qualifiedByName = "currentReason")
     ReviewTaskListItemResponse toListItemResponse(ReviewTaskRepository.ReviewTaskRow row, String thumbnailUrl);
 
-    /** Presents stored review concerns in Vietnamese without changing persisted AI diagnostics. */
+    /** Includes the duplicate warning once only while a successful match exists for this uploader. */
+    @Named("currentReason")
+    default String currentReason(ReviewTaskRepository.ReviewTaskRow row) {
+        LOG.debug("Building review reason. taskId={} duplicate={}", row.id(), row.duplicate());
+        String reason = vietnameseReason(row.reason());
+        if (row.duplicate()) {
+            reason = InvoiceFingerprintService.DUPLICATE_MESSAGE
+                    + (reason == null || reason.isBlank() ? "" : "; " + reason);
+        }
+        LOG.debug("Built review reason. taskId={}", row.id());
+        return reason;
+    }
+
+    /** Translates stored diagnostics, leaving duplicate detection to the current list query. */
     @Named("vietnameseReason")
     default String vietnameseReason(String reason) {
-        LOG.info("Start translating review reasons.");
+        LOG.debug("Translating stored review reasons");
         if (reason == null || reason.isBlank()) {
+            LOG.debug("No stored review reasons to translate");
             return reason;
         }
         String translated = Arrays.stream(reason.split("; ", -1))
+                .filter(concern -> !concern.startsWith(InvoiceFingerprintService.DUPLICATE_CODE + ": "))
                 .map(this::translateConcern).collect(Collectors.joining("; "));
+        LOG.debug("Translated stored review reasons");
         return translated;
     }
 
     /** Translates known backend diagnostics and AI warnings, preserving unrecognized concerns verbatim. */
     private String translateConcern(String concern) {
-        LOG.info("Start translating a review concern.");
+        LOG.debug("Translating a review concern");
         if ("FIELD_ABSENT".equals(concern)) {
             return "Trích xuất thiếu trường dữ liệu";
         }
@@ -53,6 +70,12 @@ public interface ReviewTaskMapper {
                     var object = warning.getAsJsonObject();
                     var code = object.get("code");
                     var target = object.get("target");
+                    if (code != null && code.isJsonPrimitive() && "QUANTITY_INFERRED".equals(code.getAsString())) {
+                        LOG.debug("Resolved inferred quantity warning");
+                        return target != null && target.isJsonPrimitive()
+                                ? fieldLabel(target.getAsString()) + " được AI suy luận."
+                                : "Số lượng được AI suy luận.";
+                    }
                     if (code != null && code.isJsonPrimitive() && "FIELD_ABSENT".equals(code.getAsString())) {
                         return "Trích xuất thiếu trường dữ liệu";
                     }
@@ -63,7 +86,7 @@ public interface ReviewTaskMapper {
                     }
                 }
             } catch (JsonParseException exception) {
-                // Keep the original concern if it is not valid warning JSON.
+                LOG.debug("Preserving malformed review warning");
             }
             return concern;
         }

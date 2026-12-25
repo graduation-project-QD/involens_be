@@ -28,10 +28,20 @@ public interface ReviewTaskRepository extends JpaRepository<ReviewTaskEntity, UU
             """)
     int cancelPendingForDocument(@Param("documentId") UUID documentId);
 
-    /** Pages review tasks matching filename, uploader, supplier IDs and upload dates under the caller's ownership scope. */
+    /** Pages visible tasks with the same current duplicate check as InvoiceRepository.findSuccessfulMatch. */
     @Query(value = """
             select new org.involens_be.repository.ReviewTaskRepository$ReviewTaskRow(
-                rt.id, d.id, d.originalFilename, i.sellerName, rt.createdAt, rt.reason, rt.status, rt.priority, d.thumbnailObjectKey)
+                rt.id, d.id, d.originalFilename, i.sellerName, rt.createdAt, rt.reason, rt.status, rt.priority,
+                d.thumbnailObjectKey,
+                exists (
+                    select 1 from InvoiceEntity otherInvoice
+                    join DocumentEntity otherDoc on otherDoc.id = otherInvoice.documentId
+                    where otherInvoice.invoiceFingerprint = i.invoiceFingerprint
+                      and otherDoc.uploadedById = d.uploadedById and otherDoc.id <> d.id
+                      and otherDoc.status = org.involens_be.common.CommonStatus.ACTIVE
+                      and otherDoc.uploadStatus = org.involens_be.common.UploadStatus.UPLOADED
+                      and otherDoc.currentState = org.involens_be.common.DocumentState.EXTRACT_SUCCESS
+                ))
             from ReviewTaskEntity rt
             join ExtractionResultEntity er on er.id = rt.extractionResultId
             join DocumentEntity d on d.id = er.documentId
@@ -86,6 +96,6 @@ public interface ReviewTaskRepository extends JpaRepository<ReviewTaskEntity, UU
             LocalDateTime createdAt,
             String reason,
             ReviewStatus status,
-            Integer priority, String thumbnailObjectKey) {
+            Integer priority, String thumbnailObjectKey, boolean duplicate) {
     }
 }
