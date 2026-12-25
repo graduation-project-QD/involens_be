@@ -40,10 +40,17 @@ public class GlobalExceptionHandler {
                         "Tổng dung lượng các file phải dưới 50 MB."));
     }
 
-    /** Returns a conflict when another reviewer has already changed the invoice version. */
+    /** Distinguishes a duplicate requiring confirmation from a stale edit without exposing fingerprints. */
     @ExceptionHandler(InvoiceConflictException.class)
-    public ResponseEntity<BaseResponse<Void>> handleInvoiceConflict(InvoiceConflictException exception) {
+    public ResponseEntity<BaseResponse<?>> handleInvoiceConflict(InvoiceConflictException exception) {
         log.info("Start handling invoice conflict errors.");
+        if (exception.getDuplicateInvoice() != null) {
+            log.info("Returning the matching invoice for review.");
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(BaseResponse.error(
+                    java.util.Map.of("duplicate_invoice", exception.getDuplicateInvoice()),
+                    org.involens_be.service.InvoiceFingerprintService.DUPLICATE_CODE, exception.getMessage()));
+        }
+        log.info("Returning invoice version conflict.");
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(BaseResponse.error(null, "INVOICE_CONFLICT", exception.getMessage()));
     }

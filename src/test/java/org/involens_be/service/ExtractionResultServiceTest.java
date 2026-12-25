@@ -54,6 +54,99 @@ class ExtractionResultServiceTest {
     @Mock private VendorService vendors;
     private DocumentService service;
 
+    /** A match that appeared after extraction blocks version-only approval until the reviewer confirms. */
+    @Test
+    void comparesAgainstCurrentSuccessBeforeApproval() {
+        var log = org.slf4j.LoggerFactory.getLogger(getClass());
+        log.info("Testing duplicate review with manager acting for the uploader");
+        var id = UUID.randomUUID();
+        var doc = DocumentEntity.builder().id(id).uploadedById(12L)
+                .currentState(DocumentState.REVIEW_REQUIRED).build();
+        var result = ExtractionResultEntity.builder().id(UUID.randomUUID()).documentId(id)
+                .aiStatus(AiStatus.REVIEW_REQUIRED).humanReviewRequired(true).build();
+        var invoice = InvoiceEntity.builder().id(UUID.randomUUID()).documentId(id).version(3L)
+                .invoiceFingerprint("hash").build();
+        var other = InvoiceEntity.builder().id(UUID.randomUUID()).documentId(UUID.randomUUID()).build();
+        var task = ReviewTaskEntity.builder().status(ReviewStatus.PENDING).build();
+        when(documents.findByIdAndStatus(id, CommonStatus.ACTIVE)).thenReturn(Optional.of(doc));
+        when(extractionResults.findByDocumentId(id)).thenReturn(Optional.of(result));
+        when(invoices.findByExtractionResultId(result.getId())).thenReturn(Optional.of(invoice));
+        when(invoices.findSuccessfulMatch(12L, id, "hash")).thenReturn(Optional.of(other));
+        var request = new UpdateInvoiceExtractionRequest();
+        request.setVersion(3L);
+        var conflict = assertThrows(org.involens_be.exception.InvoiceConflictException.class,
+                () -> service.updateExtractionResult(id, request, 99L, UserRole.MANAGER));
+        var response = new org.involens_be.exception.GlobalExceptionHandler().handleInvoiceConflict(conflict);
+        assertEquals(409, response.getStatusCode().value());
+        assertEquals("POSSIBLE_DUPLICATE_INVOICE", response.getBody().error.code);
+        assertEquals(other.getId(), conflict.getDuplicateInvoice().getId());
+        assertEquals(DocumentState.REVIEW_REQUIRED, doc.getCurrentState());
+        verify(invoices, never()).saveAndFlush(any());
+        assertEquals(other.getId(), service.getExtractionResult(id, 99L, UserRole.MANAGER).getDuplicateInvoice().getId());
+        when(reviewTasks.findAllByExtractionResultId(result.getId())).thenReturn(List.of(task));
+        when(invoices.saveAndFlush(invoice)).thenReturn(invoice);
+        invoice.setDuplicateOfInvoiceId(other.getId());
+        result.setErrorCode(InvoiceFingerprintService.DUPLICATE_CODE);
+        doc.setErrorCode(InvoiceFingerprintService.DUPLICATE_CODE);
+        request.setConfirmNotDuplicate(true);
+        service.updateExtractionResult(id, request, 99L, UserRole.MANAGER);
+        verify(invoices, times(2)).lockFingerprint(12L, "hash");
+        assertEquals(DocumentState.EXTRACT_SUCCESS, doc.getCurrentState());
+        assertEquals(ReviewStatus.COMPLETED, task.getStatus());
+        assertNotNull(task.getReviewNote());
+        assertNull(invoice.getDuplicateOfInvoiceId());
+        assertNull(result.getErrorCode());
+        assertNull(doc.getErrorCode());
+        log.info("Verified conflict and explicit approval");
+    }
+
+    /** Rechecks a corrected amount using the original AI time and leaves duplicate detection out of address edits. */
+    @Test
+    void recomputesCorrectedInvoiceAndPreservesConfirmedFingerprint() {
+        var log = org.slf4j.LoggerFactory.getLogger(getClass());
+        log.info("Testing amount correction and subsequent address edit");
+        var id = UUID.randomUUID();
+        var invoice = prepareVersionedInvoice(id);
+        var result = extractionResults.findByDocumentId(id).orElseThrow();
+        result.setRawJson(Map.of("data", Map.of("fields", Map.of("timestamp",
+                Map.of("value", "2026-01-01T12:30:15", "status", "found")))));
+        invoice.setInvoiceDate(LocalDate.of(2026, 1, 1));
+        invoice.setInvoiceFingerprint("old");
+        invoice.setDuplicateOfInvoiceId(UUID.randomUUID());
+        when(invoices.saveAndFlush(invoice)).thenReturn(invoice);
+        var edit = new UpdateInvoiceExtractionRequest();
+        edit.setVersion(2L);
+        edit.setTotalAmount(BigDecimal.TEN);
+        service.updateExtractionResult(id, edit, 12L, UserRole.EMPLOYEE);
+        String updated = invoice.getInvoiceFingerprint();
+        assertEquals(64, updated.length());
+        assertNull(invoice.getDuplicateOfInvoiceId());
+        var address = new UpdateInvoiceExtractionRequest();
+        address.setVersion(2L);
+        address.setSellerAddress("Changed");
+        service.updateExtractionResult(id, address, 12L, UserRole.EMPLOYEE);
+        assertEquals(updated, invoice.getInvoiceFingerprint());
+        verify(invoices, times(1)).findSuccessfulMatch(any(), eq(id), anyString());
+        log.info("Verified only the amount edit required a fresh comparison");
+    }
+
+    /** Removing a suspected duplicate closes its pending review and retains the stored document. */
+    @Test
+    void cancelsPendingReviewOnSoftDelete() {
+        var log = org.slf4j.LoggerFactory.getLogger(getClass());
+        log.info("Checking soft deletion during duplicate review");
+        UUID id = UUID.randomUUID();
+        var document = DocumentEntity.builder().id(id).uploadedById(12L).status(CommonStatus.ACTIVE)
+                .currentState(DocumentState.REVIEW_REQUIRED).errorCode(InvoiceFingerprintService.DUPLICATE_CODE).build();
+        when(documents.findByIdAndUploadedByIdAndStatus(id, 12L, CommonStatus.ACTIVE)).thenReturn(Optional.of(document));
+        service.deactivateDocuments(List.of(id), 12L, UserRole.EMPLOYEE);
+        verify(reviewTasks).cancelPendingForDocument(id);
+        verify(documents).save(document);
+        assertEquals(CommonStatus.INACTIVE, document.getStatus());
+        verifyNoInteractions(invoices, extractionResults);
+        log.info("Verified pending review cancellation and retained extraction");
+    }
+
     /** Relinks a corrected seller to its resolved supplier before saving the reviewed invoice. */
     @Test
     void linksCorrectedSellerToSupplier() {
@@ -143,7 +236,7 @@ class ExtractionResultServiceTest {
         service = new DocumentService(org.mockito.Mockito.mock(org.involens_be.service.DocumentThumbnailService.class), documents,
                 statusNotifications, notifications,
                 mock(UserRepository.class), Mappers.getMapper(DocumentMapper.class), extractionResults,
-                invoices, reviewTasks, invoiceItems, vendors);
+                invoices, reviewTasks, invoiceItems, vendors, new InvoiceFingerprintService(invoices));
         org.slf4j.LoggerFactory.getLogger(getClass()).info("Extraction-result service test setup completed");
     }
 

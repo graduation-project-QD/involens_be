@@ -72,6 +72,7 @@ public class DocumentService {
     private final ReviewTaskRepository reviewTaskRepository;
     private final InvoiceItemRepository invoiceItemRepository;
     private final VendorService vendors;
+    private final InvoiceFingerprintService fingerprints;
     private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     @Value("${app.minio.bucket}")
@@ -81,7 +82,7 @@ public class DocumentService {
     @org.springframework.beans.factory.annotation.Qualifier("publicMinioClient")
     private MinioClient publicMinioClient;
 
-    /** Validates all distinct documents before deactivating them in one transaction, preserving associated data. */
+    /** Soft-deletes visible documents and cancels pending reviews while retaining the extraction history. */
     @Transactional
     public void deactivateDocuments(List<UUID> documentIds, Long userId, UserRole role) {
         log.info("Start deactivating documents.");
@@ -91,12 +92,19 @@ public class DocumentService {
                 documents.add(findVisibleDocument(documentId, userId, role));
             }
             for (DocumentEntity document : documents) {
+                if (document.getCurrentState() == DocumentState.REVIEW_REQUIRED) {
+                    int cancelled = reviewTaskRepository.cancelPendingForDocument(document.getId());
+                    log.info("Cancelled pending reviews. documentId={} count={}", document.getId(), cancelled);
+                }
                 document.setStatus(CommonStatus.INACTIVE);
                 documentRepository.save(document);
             }
+            log.info("Deactivated documents. count={}", documents.size());
         } catch (DocumentNotFoundException exception) {
+            log.warn("Cannot deactivate a missing or inaccessible document.");
             throw exception;
         } catch (RuntimeException exception) {
+            log.error("Document deactivation failed.", exception);
             throw exception;
         }
     }
@@ -178,31 +186,43 @@ public class DocumentService {
         }
     }
 
-    /** Loads the AI extraction outcome only when its active document belongs to the authenticated uploader. */
+    /** Returns the visible result with a live, owner-scoped comparison for pending reviews. */
     @Transactional(readOnly = true)
     public org.involens_be.dto.response.ExtractionResultResponse getExtractionResult(
             UUID documentId, Long ownerId, UserRole role) {
         log.info("Start retrieving extraction results.");
-        findVisibleDocument(documentId, ownerId, role);
+        DocumentEntity document = findVisibleDocument(documentId, ownerId, role);
         var extractionResult = extractionResultRepository.findByDocumentId(documentId)
                 .orElseThrow(() -> {
+                    log.warn("Missing extraction result. documentId={}", documentId);
                     return new ExtractionResultNotFoundException();
                 });
         var invoice = invoiceRepository.findByExtractionResultId(extractionResult.getId()).orElse(null);
         var items = invoice == null ? null : loadInvoiceItems(invoice.getId());
         var response = documentMapper.toExtractionResultResponse(extractionResult, invoice, items);
+        if (document.getCurrentState() == DocumentState.REVIEW_REQUIRED
+                && invoice != null && invoice.getInvoiceFingerprint() != null) {
+            var match = invoiceRepository.findSuccessfulMatch(document.getUploadedById(), documentId,
+                    invoice.getInvoiceFingerprint());
+            if (match.isPresent()) {
+                response = response.toBuilder().duplicateInvoice(documentMapper.toInvoiceResponse(
+                        match.get(), loadInvoiceItems(match.get().getId()))).build();
+            }
+        }
+        log.info("Loaded extraction result. documentId={} matched={}", documentId, response.getDuplicateInvoice() != null);
         return response;
     }
 
     /**
      * Applies human corrections to extracted invoice data and completes the related review workflow atomically.
-     * The client's invoice version guards corrections and confirmation against stale edits.
+     * Checks the client version and requires explicit confirmation before approving a possible duplicate.
      */
     @Transactional
     public UpdateExtractionResultResponse updateExtractionResult(
             UUID documentId, UpdateInvoiceExtractionRequest request, Long reviewerId, UserRole role) {
         log.info("Start updating extraction results.");
         if (request == null) {
+            log.warn("Missing invoice update. documentId={}", documentId);
             throw new InvalidInvoiceUpdateException("Request body must be a JSON object");
         }
 
@@ -216,6 +236,20 @@ public class DocumentService {
         validateInvoiceVersion(invoice, request.getVersion());
         applyInvoiceUpdates(invoice, request);
         var replacementItems = request.hasField("items") ? validateInvoiceItems(request) : null;
+        String oldFingerprint = invoice.getInvoiceFingerprint();
+        if (oldFingerprint == null || request.hasField("sellerName") || request.hasField("invoiceDate")
+                || request.hasField("totalAmount")) {
+            invoice.setInvoiceFingerprint(fingerprints.calculate(invoice, extractionResult.getRawJson()));
+        }
+        boolean checkDuplicate = document.getCurrentState() != DocumentState.EXTRACT_SUCCESS
+                || !java.util.Objects.equals(oldFingerprint, invoice.getInvoiceFingerprint());
+        var duplicate = checkDuplicate ? fingerprints.lockAndFindMatch(document, invoice.getInvoiceFingerprint()) : null;
+        if (duplicate != null && !Boolean.TRUE.equals(request.getConfirmNotDuplicate())) {
+            log.warn("Review requires duplicate confirmation. documentId={}", documentId);
+            throw new InvoiceConflictException(InvoiceFingerprintService.DUPLICATE_MESSAGE,
+                    documentMapper.toInvoiceResponse(duplicate, loadInvoiceItems(duplicate.getId())));
+        }
+        invoice.setDuplicateOfInvoiceId(null);
 
         LocalDateTime completedAt = LocalDateTime.now(Clock.systemUTC());
         invoice.setApprovedById(reviewerId);
@@ -224,10 +258,24 @@ public class DocumentService {
         InvoiceEntity savedInvoice = saveReviewedInvoice(invoice);
         extractionResult.setAiStatus(AiStatus.SUCCESS);
         extractionResult.setHumanReviewRequired(false);
+        if (InvoiceFingerprintService.DUPLICATE_CODE.equals(extractionResult.getErrorCode())) {
+            extractionResult.setErrorCode(null);
+            extractionResult.setErrorMessage(null);
+        }
+        if (InvoiceFingerprintService.DUPLICATE_CODE.equals(document.getErrorCode())) {
+            document.setErrorCode(null);
+            document.setErrorMessage(null);
+        }
         DocumentState previousState = document.getCurrentState();
         document.setCurrentState(DocumentState.EXTRACT_SUCCESS);
         var reviewTasks = reviewTaskRepository.findAllByExtractionResultId(extractionResult.getId());
         reviewTasks.forEach(task -> {
+            if (task.getStatus() != ReviewStatus.PENDING) {
+                return;
+            }
+            if (duplicate != null) {
+                task.setReviewNote("Người duyệt xác nhận hóa đơn không trùng với " + duplicate.getId());
+            }
             task.setStatus(ReviewStatus.COMPLETED);
             task.setCompletedAt(completedAt);
         });
@@ -247,6 +295,7 @@ public class DocumentService {
                 .extractionResult(documentMapper.toExtractionResultResponse(extractionResult, savedInvoice, items))
                 .invoice(documentMapper.toInvoiceResponse(savedInvoice, items))
                 .build();
+        log.info("Approved invoice. documentId={} duplicateConfirmedDistinct={}", documentId, duplicate != null);
         return response;
     }
 

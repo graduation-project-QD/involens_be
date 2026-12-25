@@ -52,6 +52,7 @@ public interface DocumentMapper {
     @Mapping(target = "documentId", source = "extractionResult.documentId")
     @Mapping(target = "items", source = "items")
     @Mapping(target = "currency", source = "invoice.currency")
+    @Mapping(target = "duplicateInvoice", ignore = true)
     @Mapping(target = "rawJson", source = "extractionResult.rawJson")
     @Mapping(target = "warnings", expression = "java(toWarnings(extractionResult.getRawJson()))")
     @Mapping(target = "polygons", expression = "java(toPolygons(extractionResult.getRawJson()))")

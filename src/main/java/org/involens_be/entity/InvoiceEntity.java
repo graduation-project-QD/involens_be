@@ -49,6 +49,12 @@ public class InvoiceEntity {
 
     private String currency;
 
+    @Column(name = "invoice_fingerprint", length = 64)
+    private String invoiceFingerprint;
+
+    @Column(name = "duplicate_of_invoice_id")
+    private UUID duplicateOfInvoiceId;
+
     @Column(name = "approved_by")
     private Long approvedById;
 

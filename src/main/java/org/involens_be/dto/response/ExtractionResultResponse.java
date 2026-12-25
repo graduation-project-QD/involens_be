@@ -16,9 +16,12 @@ import java.util.UUID;
 import java.util.Map;
 
 @Getter
-@Builder
+@Builder(toBuilder = true)
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public class ExtractionResultResponse {
+
+    @Expose @JsonProperty("duplicate_invoice") @SerializedName("duplicate_invoice")
+    private InvoiceResponse duplicateInvoice;
 
     @Expose
     @JsonProperty("version")

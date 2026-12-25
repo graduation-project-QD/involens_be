@@ -5,6 +5,7 @@ import org.involens_be.entity.ReviewTaskEntity;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -17,6 +18,15 @@ public interface ReviewTaskRepository extends JpaRepository<ReviewTaskEntity, UU
 
     /** Finds every review task associated with the extraction result being confirmed. */
     List<ReviewTaskEntity> findAllByExtractionResultId(UUID extractionResultId);
+
+    /** Closes only pending reviews for a deactivated document without modifying extraction history. */
+    @Modifying
+    @Query("""
+            update ReviewTaskEntity rt set rt.status = org.involens_be.common.ReviewStatus.CANCELLED
+            where rt.status = org.involens_be.common.ReviewStatus.PENDING and rt.extractionResultId in
+                (select er.id from ExtractionResultEntity er where er.documentId = :documentId)
+            """)
+    int cancelPendingForDocument(@Param("documentId") UUID documentId);
 
     /** Pages review tasks matching filename, uploader, supplier IDs and upload dates under the caller's ownership scope. */
     @Query(value = """

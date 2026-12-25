@@ -155,9 +155,10 @@ public class DocumentController {
         return BaseResponse.success(response);
     }
 
-    /** Returns the AI extraction outcome for an active document owned by the bearer token's user. */
+    /** Returns the visible extraction and any successful purchase available for duplicate review. */
     @Operation(summary = "Get my document extraction result",
-            description = "AI processing failures are returned as data with ai_status, error_code, and error_message.",
+            description = "AI failures include ai_status, error_code and error_message. "
+                    + "Pending reviews include duplicate_invoice when there is a successful match.",
             security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH_SCHEME))
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Extraction result returned, including an AI failure outcome"),
@@ -174,23 +175,26 @@ public class DocumentController {
         Long ownerId = readUserId(jwt);
         UserRole role = readRole(jwt);
         var response = documentService.getExtractionResult(documentId, ownerId, role);
+        log.debug("Retrieved extraction result. documentId={}", documentId);
         return BaseResponse.success(response);
     }
 
     /**
      * Applies human-reviewed invoice corrections and completes the extraction review workflow.
-     * A body containing only version confirms an existing invoice without changing its extracted fields.
+     * A possible duplicate requires confirmNotDuplicate in addition to the current invoice version.
      */
     @Operation(summary = "Update extracted invoice",
             description = "Partially updates invoice fields, or confirms an existing AI result with version only. "
-                    + "Existing invoices require the version returned by GET extraction-result; stale edits return 409.",
+                    + "Existing invoices require the version returned by GET extraction-result; stale edits return 409. "
+                    + "For POSSIBLE_DUPLICATE_INVOICE (409), compare the matching invoice and resend with "
+                    + "confirmNotDuplicate=true only for a distinct purchase.",
             security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH_SCHEME))
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Invoice updated and review completed"),
             @ApiResponse(responseCode = "400", description = "Invoice fields are invalid"),
             @ApiResponse(responseCode = "401", description = "JWT is missing or invalid"),
             @ApiResponse(responseCode = "404", description = "Document or extraction result not found"),
-            @ApiResponse(responseCode = "409", description = "Invoice has been edited by another user")
+            @ApiResponse(responseCode = "409", description = "Stale version or possible duplicate invoice")
     })
     @PatchMapping("/{documentId}/extraction-result")
     public BaseResponse<UpdateExtractionResultResponse> updateExtractionResult(
@@ -205,8 +209,10 @@ public class DocumentController {
         UserRole role = readRole(jwt);
         try {
             var response = documentService.updateExtractionResult(documentId, request, reviewerId, role);
+            log.debug("Updated extraction result. documentId={}", documentId);
             return BaseResponse.success(response);
         } catch (OptimisticLockingFailureException | OptimisticLockException exception) {
+            log.warn("Concurrent invoice update. documentId={}", documentId);
             throw new InvoiceConflictException("Hóa đơn đã được người khác chỉnh sửa");
         }
     }

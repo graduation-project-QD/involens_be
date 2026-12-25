@@ -49,7 +49,8 @@ class AiExtractionResultServiceTest {
     void setUp() {
         log.info("Preparing AI result persistence test");
         service = new AiExtractionResultService(new GsonBuilder().excludeFieldsWithoutExposeAnnotation().create(),
-                documents, statusNotifications, notifications, results, invoices, items, tasks, vendors);
+                documents, statusNotifications, notifications, results, invoices, items, tasks, vendors,
+                new InvoiceFingerprintService(invoices));
         document = DocumentEntity.builder().id(UUID.randomUUID()).currentState(DocumentState.PROCESSING).build();
         lenient().when(vendors.resolveExtractedVendor(any(), any()))
                 .thenReturn(new VendorService.VendorResolution(null, null));
@@ -91,6 +92,33 @@ class AiExtractionResultServiceTest {
             invoice.setId(INVOICE_ID);
             return invoice;
         });
+    }
+
+    /** Even perfect AI confidence cannot auto-approve an existing purchase; alerts share a single task. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void sendsSuccessfulMatchDirectlyToReview(boolean aiReview) {
+        log.info("Checking AI match with review flag {}", aiReview);
+        prepareSuccessPersistence();
+        document.setUploadedById(12L);
+        UUID originalId = UUID.randomUUID();
+        when(invoices.findSuccessfulMatch(eq(12L), eq(document.getId()), anyString()))
+                .thenReturn(Optional.of(InvoiceEntity.builder().id(originalId).build()));
+        service.saveResult(successMessage(aiReview, "30000", "2026-12-25T09:30:00")
+                .replace("0.61", "1.00"));
+
+        var order = inOrder(invoices);
+        order.verify(invoices).lockFingerprint(eq(12L), anyString());
+        order.verify(invoices).findSuccessfulMatch(eq(12L), eq(document.getId()), anyString());
+        order.verify(invoices).save(argThat(i -> originalId.equals(i.getDuplicateOfInvoiceId())
+                && i.getInvoiceFingerprint().length() == 64));
+        assertEquals(DocumentState.REVIEW_REQUIRED, document.getCurrentState());
+        assertEquals("POSSIBLE_DUPLICATE_INVOICE", document.getErrorCode());
+        verify(results).save(argThat(r -> r.getAiStatus() == AiStatus.REVIEW_REQUIRED && r.getHumanReviewRequired()));
+        verify(tasks).save(argThat(task -> task.getStatus() == ReviewStatus.PENDING
+                && task.getReason().contains("POSSIBLE_DUPLICATE_INVOICE")
+                && task.getReason().contains("LOW_CONFIDENCE") == aiReview));
+        log.info("Verified a single pending review for a matched purchase");
     }
 
     /** Confirms available fields persist while absent fields remain null and unknown raw fields retain precision. */

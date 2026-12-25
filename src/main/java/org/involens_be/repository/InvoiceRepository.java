@@ -20,6 +20,24 @@ public interface InvoiceRepository extends JpaRepository<InvoiceEntity, UUID> {
     /** Finds the invoice populated from a specific AI extraction result. */
     Optional<InvoiceEntity> findByExtractionResultId(UUID extractionResultId);
 
+    /** Serializes competing approvals for the same uploader and fingerprint until commit. */
+    @Query(value = """
+            select 1 from pg_advisory_xact_lock(
+                hashtextextended(concat(cast(:owner as text), ':', cast(:fingerprint as text)), 2))
+            """, nativeQuery = true)
+    Integer lockFingerprint(@Param("owner") Long owner, @Param("fingerprint") String fingerprint);
+
+    /** Returns the earliest active, successful match for this uploader, excluding the current document. */
+    @Query(value = """
+            select i.* from invoices i join documents d on d.id = i.document_id
+            where d.uploaded_by = :owner and d.id <> :documentId
+              and d.status = 'ACTIVE' and d.upload_status = 'UPLOADED'
+              and d.current_state = 'EXTRACT_SUCCESS' and i.invoice_fingerprint = :fingerprint
+            order by d.uploaded_at, d.id limit 1
+            """, nativeQuery = true)
+    Optional<InvoiceEntity> findSuccessfulMatch(@Param("owner") Long owner, @Param("documentId") UUID documentId,
+            @Param("fingerprint") String fingerprint);
+
     /** Pages visible outcomes matching filename or uploader and selected supplier IDs, retaining unfiltered failures. */
     @Query(value = """
             select new org.involens_be.repository.InvoiceRepository$InvoiceListRow(

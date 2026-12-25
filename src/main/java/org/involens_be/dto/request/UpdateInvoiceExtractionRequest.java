@@ -16,6 +16,7 @@ import java.util.List;
 @Slf4j
 public class UpdateInvoiceExtractionRequest {
     private Long version;
+    private Boolean confirmNotDuplicate;
         private String sellerName;
     private String sellerAddress;
     private String invoiceNumber;

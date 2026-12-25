@@ -40,6 +40,7 @@ public class AiExtractionResultService {
     private final InvoiceItemRepository invoiceItemRepository;
     private final ReviewTaskRepository reviewTaskRepository;
     private final VendorService vendors;
+    private final InvoiceFingerprintService fingerprints;
 
     /**
      * Saves one outcome atomically; invalid envelopes and database failures propagate to queue retry.
@@ -133,7 +134,7 @@ public class AiExtractionResultService {
 
     /**
      * Maps available invoice values, records conversion failures and creates one pending review task if needed.
-     * A seller name that only resembles an existing vendor also requires review and leaves the invoice unlinked.
+     * Possible duplicates and similar vendors require review before the document can count as successful.
      */
     private void saveSuccessfulOutcome(DocumentEntity document, ExtractionResultEntity result, ExtractionData data) {
         log.info("Start saving a successful extraction.");
@@ -155,16 +156,23 @@ public class AiExtractionResultService {
         invoice.setTotalAmount(readMoney(fields.getTotalCost(), "fields.total_cost", errors));
         invoice.setCurrency(data.getCurrency());
         List<InvoiceItemEntity> items = mapItems(data.getLineItems(), errors);
+        invoice.setInvoiceFingerprint(fingerprints.calculate(invoice, result.getRawJson()));
+        var duplicate = fingerprints.lockAndFindMatch(document, invoice.getInvoiceFingerprint());
+        invoice.setDuplicateOfInvoiceId(duplicate == null ? null : duplicate.getId());
         var vendor = vendors.resolveExtractedVendor(invoice.getSellerName(), invoice.getTaxCode());
         invoice.setVendorId(vendor.vendorId());
         String similarVendorReason = vendor.similarVendorName() == null ? null
                 : "fields.seller: similar to existing vendor \"" + vendor.similarVendorName() + "\"";
-        boolean review = data.getNeedsReview() || !errors.isEmpty() || similarVendorReason != null;
+        boolean review = data.getNeedsReview() || !errors.isEmpty() || similarVendorReason != null || duplicate != null;
         result.setHumanReviewRequired(review);
         result.setAiStatus(review ? AiStatus.REVIEW_REQUIRED : AiStatus.SUCCESS);
         if (!errors.isEmpty()) {
+            log.warn("Invoice mapping needs review. documentId={} errors={}", document.getId(), errors.size());
             result.setErrorCode("AI_RESULT_MAPPING_FAILED");
             result.setErrorMessage(String.join("; ", errors));
+        } else if (duplicate != null) {
+            result.setErrorCode(InvoiceFingerprintService.DUPLICATE_CODE);
+            result.setErrorMessage(InvoiceFingerprintService.DUPLICATE_MESSAGE);
         } else if (similarVendorReason != null) {
             log.info("Seller name resembles an existing vendor; the extraction requires review.");
             result.setErrorCode("VENDOR_NAME_SIMILAR");
@@ -181,6 +189,9 @@ public class AiExtractionResultService {
         document.setCurrentState(review ? DocumentState.REVIEW_REQUIRED : DocumentState.EXTRACT_SUCCESS);
         if (review) {
             List<String> reasons = new ArrayList<>(errors);
+            if (duplicate != null) {
+                reasons.add(InvoiceFingerprintService.DUPLICATE_CODE + ": " + InvoiceFingerprintService.DUPLICATE_MESSAGE);
+            }
             if (similarVendorReason != null) {
                 reasons.add(similarVendorReason);
             }
@@ -190,6 +201,7 @@ public class AiExtractionResultService {
             reviewTaskRepository.save(ReviewTaskEntity.builder().extractionResultId(savedResult.getId())
                     .status(ReviewStatus.PENDING).priority(0).reason(String.join("; ", reasons)).build());
         }
+        log.info("Mapped extraction. documentId={} state={}", document.getId(), document.getCurrentState());
     }
 
     /** Maps invoice lines independently so absent or unconvertible values remain null for human correction. */
